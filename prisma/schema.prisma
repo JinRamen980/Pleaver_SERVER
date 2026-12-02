@@ -1,15 +1,7 @@
 // Prisma 스키마 — https://pris.ly/d/prisma-schema
 // 규칙: 모델은 PascalCase 단수, 테이블·컬럼은 snake_case(@@map / @map), 테이블명은 복수형
-//      ID는 문자열(접두사 + ULID, 예: usr_01J...), 시간은 @db.Timestamptz(UTC), 금액은 Int(원 단위)
-//
-// 예시)
-// model User {
-//   id        String   @id
-//   email     String   @unique
-//   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
-//
-//   @@map("users")
-// }
+//      ID는 문자열(접두사 + ULID, 예: usr_01J...), 시간은 Timestamptz(UTC), 금액은 Int(원 단위)
+// 원본: 노션 ERD(초안). enum 값 중 ERD에 없는 것은 초안이며 기능명세서 확정 시 맞춘다.
 
 generator client {
   provider               = "prisma-client"
@@ -22,4 +14,122 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// ─────────────────────────────────────────────
+// 회원·보호소
+// ─────────────────────────────────────────────
+
+enum Role {
+  DONOR // 후원자
+  SHELTER // 보호소
+  ADMIN // 운영자
+}
+
+enum SocialProvider {
+  KAKAO
+  APPLE
+  GOOGLE
+}
+
+enum ShelterOperationType {
+  PERSONAL // 개인 보호소
+  ORGANIZATION // 단체·법인
+  PUBLIC // 지자체·위탁
+}
+
+enum ShelterApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum DevicePlatform {
+  IOS
+  ANDROID
+}
+
+/// 사용자 (후원자·보호소 운영자·운영자). 탈퇴는 deleted_at 소프트 삭제
+model User {
+  id              String    @id // usr_
+  nickname        String    @unique
+  birthDate       DateTime? @map("birth_date") @db.Date
+  profileImageUrl String?   @map("profile_image_url")
+  bio             String?
+  role            Role      @default(DONOR)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  authProviders       AuthProvider[]
+  shelter             Shelter?
+  shelterApplications ShelterApplication[]
+  devices             Device[]
+
+  @@map("users")
+}
+
+/// 소셜 로그인 연결
+model AuthProvider {
+  id             String         @id // aup_
+  userId         String         @map("user_id")
+  provider       SocialProvider
+  providerUserId String         @map("provider_user_id")
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerUserId])
+  @@index([userId])
+  @@map("auth_providers")
+}
+
+/// 보호소 (운영자 1명당 1곳)
+model Shelter {
+  id                String               @id // shl_
+  ownerUserId       String               @unique @map("owner_user_id")
+  name              String
+  operationType     ShelterOperationType @map("operation_type")
+  address           String
+  showDetailAddress Boolean              @default(false) @map("show_detail_address")
+  contact           String
+  verified          Boolean              @default(false)
+  isPublished       Boolean              @default(false) @map("is_published")
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  owner User @relation(fields: [ownerUserId], references: [id])
+
+  @@map("shelters")
+}
+
+/// 보호소 입점 신청
+model ShelterApplication {
+  id        String                   @id // sha_
+  userId    String                   @map("user_id")
+  status    ShelterApplicationStatus @default(PENDING)
+  reason    String? // 반려 사유
+  createdAt DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([status, createdAt])
+  @@map("shelter_applications")
+}
+
+/// 푸시 토큰
+model Device {
+  id        String         @id // dev_
+  userId    String         @map("user_id")
+  platform  DevicePlatform
+  pushToken String         @unique @map("push_token")
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("devices")
 }
