@@ -65,6 +65,7 @@ model User {
   shelter             Shelter?
   shelterApplications ShelterApplication[]
   devices             Device[]
+  sponsorships        Sponsorship[]
 
   @@map("users")
 }
@@ -98,7 +99,9 @@ model Shelter {
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  owner User @relation(fields: [ownerUserId], references: [id])
+  owner        User          @relation(fields: [ownerUserId], references: [id])
+  sponsorships Sponsorship[]
+  settlements  Settlement[]
 
   @@map("shelters")
 }
@@ -132,4 +135,90 @@ model Device {
 
   @@index([userId])
   @@map("devices")
+}
+
+// ─────────────────────────────────────────────
+// 후원·정산
+// ─────────────────────────────────────────────
+
+enum StorePlatform {
+  APP_STORE
+  GOOGLE_PLAY
+}
+
+enum SponsorshipStatus {
+  ACTIVE // 정기 후원 중
+  GRACE_PERIOD // 결제 실패 유예
+  CANCELED // 해지 예약 (expires_at까지 유효)
+  EXPIRED // 만료
+}
+
+enum StoreTransactionType {
+  PURCHASE // 최초 결제
+  RENEWAL // 자동 갱신
+  REFUND // 환불
+}
+
+enum SettlementStatus {
+  PENDING // 정산 대기
+  CONFIRMED // 금액 확정
+  PAID // 지급 완료
+}
+
+/// 정기 후원 (스토어 인앱 구독)
+model Sponsorship {
+  id            String            @id // spn_
+  userId        String            @map("user_id")
+  shelterId     String            @map("shelter_id")
+  monthlyAmount Int               @map("monthly_amount") // 원
+  status        SponsorshipStatus @default(ACTIVE)
+  platform      StorePlatform
+  startedAt     DateTime          @map("started_at") @db.Timestamptz(3)
+  expiresAt     DateTime          @map("expires_at") @db.Timestamptz(3)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user              User               @relation(fields: [userId], references: [id])
+  shelter           Shelter            @relation(fields: [shelterId], references: [id])
+  storeTransactions StoreTransaction[]
+
+  @@index([userId, status])
+  @@index([shelterId, status])
+  @@map("sponsorships")
+}
+
+/// 스토어 결제 내역. store_transaction_id로 웹훅 중복 처리 방지(멱등성)
+model StoreTransaction {
+  id                 String               @id // stx_
+  sponsorshipId      String               @map("sponsorship_id")
+  storeTransactionId String               @unique @map("store_transaction_id")
+  amount             Int // 원
+  type               StoreTransactionType
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  sponsorship Sponsorship @relation(fields: [sponsorshipId], references: [id])
+
+  @@index([sponsorshipId])
+  @@map("store_transactions")
+}
+
+/// 월별 보호소 정산
+model Settlement {
+  id           String           @id // stl_
+  shelterId    String           @map("shelter_id")
+  month        String // YYYY-MM
+  grossAmount  Int              @map("gross_amount")
+  vat          Int
+  storeFee     Int              @map("store_fee")
+  platformFee  Int              @map("platform_fee")
+  payoutAmount Int              @map("payout_amount")
+  status       SettlementStatus @default(PENDING)
+  paidAt       DateTime?        @map("paid_at") @db.Timestamptz(3)
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter Shelter @relation(fields: [shelterId], references: [id])
+
+  @@unique([shelterId, month])
+  @@map("settlements")
 }
