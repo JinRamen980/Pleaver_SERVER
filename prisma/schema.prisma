@@ -68,6 +68,8 @@ model User {
   sponsorships         Sponsorship[]
   adoptionApplications AdoptionApplication[]
   adoptions            Adoption[]
+  replies              Reply[]
+  channelNicknames     ChannelNickname[]
 
   @@map("users")
 }
@@ -101,10 +103,13 @@ model Shelter {
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  owner        User          @relation(fields: [ownerUserId], references: [id])
-  sponsorships Sponsorship[]
-  settlements  Settlement[]
-  animals      Animal[]
+  owner            User              @relation(fields: [ownerUserId], references: [id])
+  sponsorships     Sponsorship[]
+  settlements      Settlement[]
+  animals          Animal[]
+  messages         Message[]
+  channelNicknames ChannelNickname[]
+  lives            Live[]
 
   @@map("shelters")
 }
@@ -282,6 +287,7 @@ model Animal {
   shelter              Shelter               @relation(fields: [shelterId], references: [id])
   adoptionApplications AdoptionApplication[]
   adoption             Adoption?
+  messages             Message[]
 
   @@index([shelterId, status])
   @@index([status, euthanasiaDate])
@@ -340,4 +346,101 @@ model AdoptionSupport {
   adoption Adoption @relation(fields: [adoptionId], references: [id])
 
   @@map("adoption_supports")
+}
+
+// ─────────────────────────────────────────────
+// 채팅·라이브
+// ─────────────────────────────────────────────
+
+enum MessageType {
+  TEXT
+  IMAGE
+  VIDEO
+  AUDIO
+}
+
+enum LiveStatus {
+  SCHEDULED
+  LIVE
+  ENDED
+}
+
+enum VodVisibility {
+  PUBLIC // 전체 공개
+  SPONSORS_ONLY // 후원자만
+  PRIVATE // 비공개
+}
+
+/// 보호소 → 후원자 1:N 메시지 (보호소 채널)
+model Message {
+  id            String      @id // msg_
+  shelterId     String      @map("shelter_id")
+  animalId      String?     @map("animal_id") // 근황 대상 동물 태그
+  type          MessageType @default(TEXT)
+  text          String?
+  quotedReplyId String?     @map("quoted_reply_id") // 후원자 답장 인용
+  scheduledAt   DateTime?   @map("scheduled_at") @db.Timestamptz(3) // 예약 발송
+  sentAt        DateTime?   @map("sent_at") @db.Timestamptz(3)
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter     Shelter @relation(fields: [shelterId], references: [id])
+  animal      Animal? @relation(fields: [animalId], references: [id])
+  quotedReply Reply?  @relation("QuotedReply", fields: [quotedReplyId], references: [id])
+  replies     Reply[] @relation("MessageReplies")
+
+  @@index([shelterId, sentAt])
+  @@index([scheduledAt])
+  @@map("messages")
+}
+
+/// 후원자 → 보호소 답장
+model Reply {
+  id        String   @id // rpl_
+  messageId String   @map("message_id")
+  userId    String   @map("user_id")
+  text      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  message        Message   @relation("MessageReplies", fields: [messageId], references: [id])
+  user           User      @relation(fields: [userId], references: [id])
+  quotedMessages Message[] @relation("QuotedReply")
+
+  @@index([messageId])
+  @@index([userId, createdAt])
+  @@map("replies")
+}
+
+/// 보호소 채널별 후원자 닉네임
+model ChannelNickname {
+  userId    String   @map("user_id")
+  shelterId String   @map("shelter_id")
+  nickname  String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user    User    @relation(fields: [userId], references: [id])
+  shelter Shelter @relation(fields: [shelterId], references: [id])
+
+  @@id([userId, shelterId])
+  @@unique([shelterId, nickname])
+  @@map("channel_nicknames")
+}
+
+/// 라이브 방송
+model Live {
+  id            String        @id // liv_
+  shelterId     String        @map("shelter_id")
+  title         String
+  status        LiveStatus    @default(SCHEDULED)
+  vodVisibility VodVisibility @default(SPONSORS_ONLY) @map("vod_visibility")
+  startedAt     DateTime?     @map("started_at") @db.Timestamptz(3)
+  endedAt       DateTime?     @map("ended_at") @db.Timestamptz(3)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter Shelter @relation(fields: [shelterId], references: [id])
+
+  @@index([shelterId, status])
+  @@map("lives")
 }
