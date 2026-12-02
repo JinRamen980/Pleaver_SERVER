@@ -1,0 +1,25 @@
+// Prisma 스키마 — https://pris.ly/d/prisma-schema
+// 규칙: 모델은 PascalCase 단수, 테이블·컬럼은 snake_case(@@map / @map), 테이블명은 복수형
+//      ID는 문자열(접두사 + ULID, 예: usr_01J...), 시간은 @db.Timestamptz(UTC), 금액은 Int(원 단위)
+//
+// 예시)
+// model User {
+//   id        String   @id
+//   email     String   @unique
+//   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+//
+//   @@map("users")
+// }
+
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  runtime                = "nodejs"
+  moduleFormat           = "esm"
+  generatedFileExtension = "ts"
+  importFileExtension    = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}

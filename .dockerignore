@@ -1,0 +1,14 @@
+node_modules
+dist
+coverage
+src/generated
+.env
+.env.*
+.git
+.github
+.husky
+.claude
+.agents
+test
+*.md
+docker-compose.yml
