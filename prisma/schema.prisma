@@ -70,6 +70,11 @@ model User {
   adoptions            Adoption[]
   replies              Reply[]
   channelNicknames     ChannelNickname[]
+  emoticonPurchases    EmoticonPurchase[]
+  posts                Post[]
+  comments             Comment[]
+  following            Follow[]              @relation("Following")
+  followers            Follow[]              @relation("Followers")
 
   @@map("users")
 }
@@ -110,6 +115,8 @@ model Shelter {
   messages         Message[]
   channelNicknames ChannelNickname[]
   lives            Live[]
+  emoticonSets     EmoticonSet[]
+  posts            Post[]
 
   @@map("shelters")
 }
@@ -443,4 +450,125 @@ model Live {
 
   @@index([shelterId, status])
   @@map("lives")
+}
+
+// ─────────────────────────────────────────────
+// 이모티콘·커뮤니티
+// ─────────────────────────────────────────────
+
+enum EmoticonKind {
+  STATIC
+  ANIMATED
+}
+
+enum EmoticonSetStatus {
+  DRAFT // 작성 중
+  IN_REVIEW // 심사 중
+  ON_SALE // 판매 중
+  SUSPENDED // 판매 중지
+}
+
+enum PostType {
+  SHELTER // 보호소 게시물
+  COMMUNITY // 커뮤니티 글
+}
+
+/// 보호소 이모티콘 세트
+model EmoticonSet {
+  id        String            @id // ems_
+  shelterId String            @map("shelter_id")
+  kind      EmoticonKind
+  price     Int // 원
+  status    EmoticonSetStatus @default(DRAFT)
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter   Shelter            @relation(fields: [shelterId], references: [id])
+  emoticons Emoticon[]
+  purchases EmoticonPurchase[]
+
+  @@index([shelterId, status])
+  @@map("emoticon_sets")
+}
+
+model Emoticon {
+  id        String   @id // emo_
+  setId     String   @map("set_id")
+  imageUrl  String   @map("image_url")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  set EmoticonSet @relation(fields: [setId], references: [id], onDelete: Cascade)
+
+  @@index([setId])
+  @@map("emoticons")
+}
+
+/// 이모티콘 구매. store_transaction_id로 중복 구매 처리 방지(멱등성)
+model EmoticonPurchase {
+  id                 String   @id // emp_
+  userId             String   @map("user_id")
+  setId              String   @map("set_id")
+  storeTransactionId String   @unique @map("store_transaction_id")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User        @relation(fields: [userId], references: [id])
+  set  EmoticonSet @relation(fields: [setId], references: [id])
+
+  @@unique([userId, setId])
+  @@map("emoticon_purchases")
+}
+
+/// 게시물 (보호소 게시물 / 커뮤니티 글)
+model Post {
+  id           String   @id // pst_
+  authorUserId String   @map("author_user_id")
+  shelterId    String?  @map("shelter_id") // type = SHELTER일 때
+  type         PostType
+  board        String? // 커뮤니티 게시판 (기능명세서 확정 후 enum 전환)
+  text         String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  author   User      @relation(fields: [authorUserId], references: [id])
+  shelter  Shelter?  @relation(fields: [shelterId], references: [id])
+  comments Comment[]
+
+  @@index([type, board, createdAt])
+  @@index([shelterId, createdAt])
+  @@index([authorUserId])
+  @@map("posts")
+}
+
+/// 댓글 (parent_comment_id로 대댓글)
+model Comment {
+  id              String   @id // cmt_
+  postId          String   @map("post_id")
+  userId          String   @map("user_id")
+  parentCommentId String?  @map("parent_comment_id")
+  text            String
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  post    Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user    User      @relation(fields: [userId], references: [id])
+  parent  Comment?  @relation("CommentReplies", fields: [parentCommentId], references: [id])
+  replies Comment[] @relation("CommentReplies")
+
+  @@index([postId, createdAt])
+  @@index([parentCommentId])
+  @@map("comments")
+}
+
+/// 팔로우 (사용자 → 사용자)
+model Follow {
+  followerId  String   @map("follower_id")
+  followingId String   @map("following_id")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  follower  User @relation("Following", fields: [followerId], references: [id])
+  following User @relation("Followers", fields: [followingId], references: [id])
+
+  @@id([followerId, followingId])
+  @@index([followingId])
+  @@map("follows")
 }
