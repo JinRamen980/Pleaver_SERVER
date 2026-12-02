@@ -116,7 +116,25 @@ modules/chats/
 
 ## Git · PR
 
-- 브랜치: `feature/{API-30 | FN-14}-{설명}` → `develop`으로 PR (`main`은 배포)
-- 커밋: `타입: 무엇을 했는지` (feat, fix, refactor, test, docs, chore, db)
-- PR 제목: `[BE] feat: ...`, 리뷰어 1명 승인 + CI 통과 후 Squash merge
+- 작업 전 **이슈 먼저** 생성 (`.github/ISSUE_TEMPLATE`, 제목 `[타입] 제목`, 담당자·라벨 필수)
+- 브랜치: `feature/{이슈번호}-{설명}` → `develop`으로 PR (`main`은 배포, `hotfix/*`만 `main`으로)
+- 커밋: 작은 단위로 `타입: 무엇을 했는지` (feat, fix, refactor, test, docs, chore, db) — `commit-msg` 훅이 검사
+- PR 제목: `[타입] 무엇을 했는지` (예: `[feat] 보호소 입점 신청 기능 구현`), PR 템플릿 · `closes #이슈` · 담당자 · 리뷰어 · 라벨 필수 — `PR 규칙 검사` 워크플로우가 검사
+- 리뷰: 코멘트 머리말 `[필수]` `[제안]` `[질문]` `[칭찬]`
+- 리뷰 반영: 반영하면 커밋 해시를 답글로 달고 resolve, 반영하지 않으면 이유를 답글로 (resolve는 리뷰어가)
+- 리뷰어 1명 승인 + CI 통과 후 Squash merge, `develop` 머지 시 연결된 이슈 자동 닫힘
 - 커밋 전 husky + lint-staged로 ESLint · Prettier 자동 실행
+
+### Claude Code 하네스
+
+`.claude/`에 위 과정을 자동화하는 스킬·에이전트가 있습니다. Claude에게 "~ 구현해줘", "PR 올려줘", "#12 리뷰해줘", "리뷰 반영해줘"처럼 요청하면 `pleaver-workflow` 스킬이 이슈 생성부터 리뷰 반영까지 위 규칙대로 진행합니다.
+
+| 스킬               | 역할                                        |
+| ------------------ | ------------------------------------------- |
+| `pleaver-workflow` | 전체 흐름 오케스트레이터                    |
+| `code-convention`  | NestJS 코드 컨벤션                          |
+| `git-commit`       | 커밋 단위 · 메시지 · 브랜치                 |
+| `github-issue`     | 이슈 생성 (`scripts/create-issue.sh`)       |
+| `github-pr`        | PR 생성 (`scripts/create-pr.sh`)            |
+| `pr-review`        | 코드리뷰 등록 (`scripts/post-review.mjs`)   |
+| `review-response`  | 리뷰 답글 · resolve (`scripts/threads.mjs`) |
