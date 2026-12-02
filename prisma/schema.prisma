@@ -61,11 +61,13 @@ model User {
   updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
 
-  authProviders       AuthProvider[]
-  shelter             Shelter?
-  shelterApplications ShelterApplication[]
-  devices             Device[]
-  sponsorships        Sponsorship[]
+  authProviders        AuthProvider[]
+  shelter              Shelter?
+  shelterApplications  ShelterApplication[]
+  devices              Device[]
+  sponsorships         Sponsorship[]
+  adoptionApplications AdoptionApplication[]
+  adoptions            Adoption[]
 
   @@map("users")
 }
@@ -102,6 +104,7 @@ model Shelter {
   owner        User          @relation(fields: [ownerUserId], references: [id])
   sponsorships Sponsorship[]
   settlements  Settlement[]
+  animals      Animal[]
 
   @@map("shelters")
 }
@@ -221,4 +224,120 @@ model Settlement {
 
   @@unique([shelterId, month])
   @@map("settlements")
+}
+
+// ─────────────────────────────────────────────
+// 보호 동물·입양
+// ─────────────────────────────────────────────
+
+enum AnimalSpecies {
+  DOG
+  CAT
+  OTHER
+}
+
+enum AnimalSex {
+  MALE
+  FEMALE
+  UNKNOWN
+}
+
+enum AnimalStatus {
+  PROTECTED // 보호 중
+  ADOPTION_PENDING // 입양 진행 중
+  ADOPTED // 입양 완료
+  DECEASED // 무지개다리
+}
+
+enum AdoptionApplicationStatus {
+  SUBMITTED // 신청
+  CONSULTATION_SCHEDULED // 상담 예정
+  APPROVED // 승인
+  REJECTED // 반려
+  CANCELED // 신청자 취소
+}
+
+enum AdoptionSupportStatus {
+  PENDING
+  APPROVED
+  PAID
+  REJECTED
+}
+
+/// 보호 동물
+model Animal {
+  id                 String        @id // ani_
+  shelterId          String        @map("shelter_id")
+  name               String
+  species            AnimalSpecies
+  sex                AnimalSex     @default(UNKNOWN)
+  estimatedAgeMonths Int?          @map("estimated_age_months")
+  intakeDate         DateTime?     @map("intake_date") @db.Date
+  birthday           DateTime?     @db.Date
+  status             AnimalStatus  @default(PROTECTED)
+  euthanasiaDate     DateTime?     @map("euthanasia_date") @db.Date // 안락사 예정일
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter              Shelter               @relation(fields: [shelterId], references: [id])
+  adoptionApplications AdoptionApplication[]
+  adoption             Adoption?
+
+  @@index([shelterId, status])
+  @@index([status, euthanasiaDate])
+  @@map("animals")
+}
+
+/// 입양 신청
+model AdoptionApplication {
+  id             String                    @id // ada_
+  animalId       String                    @map("animal_id")
+  userId         String                    @map("user_id")
+  answers        Json // 입양 설문 응답
+  status         AdoptionApplicationStatus @default(SUBMITTED)
+  consultationAt DateTime?                 @map("consultation_at") @db.Timestamptz(3)
+  createdAt      DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  animal   Animal    @relation(fields: [animalId], references: [id])
+  user     User      @relation(fields: [userId], references: [id])
+  adoption Adoption?
+
+  @@index([animalId, status])
+  @@index([userId])
+  @@map("adoption_applications")
+}
+
+/// 입양 완료 (동물당 1건)
+model Adoption {
+  id              String   @id // adp_
+  animalId        String   @unique @map("animal_id")
+  applicationId   String?  @unique @map("application_id")
+  adopterUserId   String   @map("adopter_user_id")
+  adoptedAt       DateTime @map("adopted_at") @db.Date
+  supportEligible Boolean  @default(false) @map("support_eligible")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  animal      Animal               @relation(fields: [animalId], references: [id])
+  application AdoptionApplication? @relation(fields: [applicationId], references: [id])
+  adopter     User                 @relation(fields: [adopterUserId], references: [id])
+  support     AdoptionSupport?
+
+  @@index([adopterUserId])
+  @@map("adoptions")
+}
+
+/// 입양 지원금
+model AdoptionSupport {
+  id          String                @id // ads_
+  adoptionId  String                @unique @map("adoption_id")
+  supportType String                @map("support_type") // 지원 항목 (기능명세서 확정 후 enum 전환)
+  amount      Int // 원
+  status      AdoptionSupportStatus @default(PENDING)
+  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  adoption Adoption @relation(fields: [adoptionId], references: [id])
+
+  @@map("adoption_supports")
 }
