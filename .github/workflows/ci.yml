@@ -13,6 +13,39 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: pleaver
+          POSTGRES_PASSWORD: pleaver
+          POSTGRES_DB: pleaver_test
+          TZ: UTC
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pleaver -d pleaver_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # 테스트 전용 값 (실제 비밀 아님)
+    env:
+      DATABASE_URL: postgresql://pleaver:pleaver@localhost:5432/pleaver_test?schema=public
+      SHADOW_DATABASE_URL: postgresql://pleaver:pleaver@localhost:5432/pleaver_shadow?schema=public
+      REDIS_URL: redis://localhost:6379
+      JWT_ACCESS_SECRET: ci-test-secret-ci-test-secret-ci-test-32
+
     steps:
       - uses: actions/checkout@v4
 
@@ -32,6 +65,25 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Migrate deploy
+        run: npx prisma migrate deploy
+
+      - name: Migration drift check
+        # 같은 postgres 서비스에 shadow DB를 만들고, 마이그레이션을 적용한 결과와 schema.prisma를 비교한다.
+        # 차이가 있으면 exit 2: 스키마만 바꾸고 마이그레이션을 만들지 않은 것
+        run: |
+          docker exec ${{ job.services.postgres.id }} createdb -U pleaver pleaver_shadow
+          set +e
+          npx prisma migrate diff \
+            --from-migrations prisma/migrations \
+            --to-schema prisma/schema.prisma \
+            --exit-code
+          code=$?
+          if [ "$code" -eq 2 ]; then
+            echo "::error::schema.prisma와 마이그레이션이 다릅니다. npm run db:migrate -- --name <이름> 으로 마이그레이션을 만드세요."
+          fi
+          exit "$code"
 
       - name: Unit test
         run: npm test
