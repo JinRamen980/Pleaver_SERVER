@@ -28,6 +28,31 @@ export const envSchema = z.object({
     .default('30m')
     .transform((value) => value as StringValue),
 
+  /** 웹 프론트 주소. 인증·비밀번호 재설정 메일 링크에 쓴다 */
+  WEB_APP_URL: z.url().default('http://localhost:5173'),
+
+  // 소셜 로그인 (없으면 해당 수단은 503 OAUTH_PROVIDER_UNAVAILABLE)
+  /** 쉼표로 여러 개 (웹·앱 클라이언트 ID). 첫 번째로 code 교환 */
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  KAKAO_REST_API_KEY: z.string().optional(),
+  KAKAO_CLIENT_SECRET: z.string().optional(),
+  NAVER_CLIENT_ID: z.string().optional(),
+  NAVER_CLIENT_SECRET: z.string().optional(),
+  /** Sign in with Apple Services ID (웹). 쉼표로 여러 개 */
+  APPLE_CLIENT_ID: z.string().optional(),
+
+  // 메일 (SMTP_HOST가 없으면 발송하지 않고 로그만 남긴다)
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_SECURE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASSWORD: z.string().optional(),
+  MAIL_FROM: z.string().default('보글보글 <no-reply@pleaver.local>'),
+
   SENTRY_DSN: z.string().optional(),
 
   AWS_REGION: z.string().default('ap-northeast-2'),
