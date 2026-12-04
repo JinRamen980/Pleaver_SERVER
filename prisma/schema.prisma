@@ -17,6 +17,57 @@ datasource db {
 }
 
 // ─────────────────────────────────────────────
+// 공통 (미디어)
+// ─────────────────────────────────────────────
+
+enum MediaPurpose {
+  PROFILE // 프로필·채널 이미지
+  MESSAGE // 채팅 메시지
+  POST // 게시물·동물 사진
+  EMOTICON // 이모티콘
+  THUMBNAIL // 썸네일
+  DOCUMENT // 입점 증빙 서류 (운영자만 서명 URL로 열람)
+}
+
+enum MediaType {
+  IMAGE
+  VIDEO
+  AUDIO
+  DOCUMENT
+}
+
+enum MediaStatus {
+  PENDING // 업로드 URL 발급 (24시간 안에 쓰지 않으면 삭제)
+  ATTACHED // 다른 리소스에 연결됨
+  DELETED // 삭제됨
+}
+
+/// 업로드 파일. Presigned URL로 스토리지에 직접 올리고 mediaId를 다른 API에 전달. URL은 storage_key로 만든다
+model Media {
+  id           String       @id // med_
+  ownerUserId  String       @map("owner_user_id")
+  purpose      MediaPurpose
+  type         MediaType
+  contentType  String       @map("content_type") // MIME (image/jpeg 등)
+  size         Int // 바이트 (최대 500MB)
+  storageKey   String       @unique @map("storage_key") // 스토리지 객체 키
+  status       MediaStatus  @default(PENDING)
+  width        Int?
+  height       Int?
+  durationMs   Int?         @map("duration_ms") // 영상·음성 길이
+  thumbnailKey String?      @map("thumbnail_key") // 영상 썸네일 객체 키 (서버 생성)
+  attachedAt   DateTime?    @map("attached_at") @db.Timestamptz(3)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  owner User @relation("MediaOwner", fields: [ownerUserId], references: [id])
+
+  @@index([ownerUserId])
+  @@index([status, createdAt]) // 미사용 파일 정리
+  @@map("media")
+}
+
+// ─────────────────────────────────────────────
 // 회원·보호소
 // ─────────────────────────────────────────────
 
@@ -75,6 +126,7 @@ model User {
   comments             Comment[]
   following            Follow[]              @relation("Following")
   followers            Follow[]              @relation("Followers")
+  uploadedMedia        Media[]               @relation("MediaOwner")
 
   @@map("users")
 }
