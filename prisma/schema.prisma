@@ -1,7 +1,9 @@
 // Prisma 스키마 — https://pris.ly/d/prisma-schema
 // 규칙: 모델은 PascalCase 단수, 테이블·컬럼은 snake_case(@@map / @map), 테이블명은 복수형
 //      ID는 문자열(접두사 + ULID, 예: usr_01J...), 시간은 Timestamptz(UTC), 금액은 Int(원 단위)
-// 원본: 노션 ERD(초안). enum 값 중 ERD에 없는 것은 초안이며 기능명세서 확정 시 맞춘다.
+// 원본: 노션 기능명세서·API명세서 + 피그마 보완 사항. 웹 서비스라 정기 후원은 PortOne 빌링키 결제, 라이브는 LiveKit.
+//      URL은 저장하지 않고 media.storage_key 등 객체 키로 만든다. 개수·일수는 가능하면 집계로 계산한다.
+//      이모티콘·번역·입양 지원금은 아직 범위 밖이라 초안 그대로 둔다.
 
 generator client {
   provider               = "prisma-client"
