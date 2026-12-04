@@ -123,30 +123,34 @@ enum ShelterApplicationStatus {
 enum DevicePlatform {
   IOS
   ANDROID
+  WEB // 웹 푸시 (FCM)
 }
 
 /// 사용자 (후원자·보호소 운영자·운영자).
 /// 가입 정보 입력(onboarded_at) 전에는 nickname이 비어 있다. 탈퇴는 30일 유예 후 deleted_at 소프트 삭제
 model User {
-  id                    String     @id // usr_
-  nickname              String?    @unique // 2~12자, 전체 중복 불가
-  nicknameChangedAt     DateTime?  @map("nickname_changed_at") @db.Timestamptz(3) // 30일 1회 변경 제한
-  birthDate             DateTime?  @map("birth_date") @db.Date
-  profileImageId        String?    @map("profile_image_id")
-  bio                   String? // 50자
-  role                  Role       @default(DONOR)
-  status                UserStatus @default(ACTIVE)
-  suspendedUntil        DateTime?  @map("suspended_until") @db.Timestamptz(3)
-  termsAgreedAt         DateTime?  @map("terms_agreed_at") @db.Timestamptz(3)
-  privacyAgreedAt       DateTime?  @map("privacy_agreed_at") @db.Timestamptz(3)
-  marketingAgreedAt     DateTime?  @map("marketing_agreed_at") @db.Timestamptz(3) // null이면 마케팅 수신 거부 (알림 설정 marketing과 같은 값)
-  onboardedAt           DateTime?  @map("onboarded_at") @db.Timestamptz(3) // null이면 ONBOARDING_REQUIRED
-  withdrawalRequestedAt DateTime?  @map("withdrawal_requested_at") @db.Timestamptz(3)
-  withdrawalScheduledAt DateTime?  @map("withdrawal_scheduled_at") @db.Timestamptz(3) // 요청 + 30일, 그 전에 로그인하면 취소
-  withdrawalReason      String?    @map("withdrawal_reason")
-  createdAt             DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt             DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt             DateTime?  @map("deleted_at") @db.Timestamptz(3)
+  id                     String     @id // usr_
+  nickname               String?    @unique // 2~12자, 전체 중복 불가
+  nicknameChangedAt      DateTime?  @map("nickname_changed_at") @db.Timestamptz(3) // 30일 1회 변경 제한
+  birthDate              DateTime?  @map("birth_date") @db.Date
+  profileImageId         String?    @map("profile_image_id")
+  bio                    String? // 50자
+  language               String     @default("ko") // ko | en | ja | zh-CN
+  identityVerificationId String?    @map("identity_verification_id") // PortOne 본인인증 ID (입양 신청·입점 신청)
+  identityVerifiedAt     DateTime?  @map("identity_verified_at") @db.Timestamptz(3)
+  role                   Role       @default(DONOR)
+  status                 UserStatus @default(ACTIVE)
+  suspendedUntil         DateTime?  @map("suspended_until") @db.Timestamptz(3)
+  termsAgreedAt          DateTime?  @map("terms_agreed_at") @db.Timestamptz(3)
+  privacyAgreedAt        DateTime?  @map("privacy_agreed_at") @db.Timestamptz(3)
+  marketingAgreedAt      DateTime?  @map("marketing_agreed_at") @db.Timestamptz(3) // null이면 마케팅 수신 거부 (알림 설정 marketing과 같은 값)
+  onboardedAt            DateTime?  @map("onboarded_at") @db.Timestamptz(3) // null이면 ONBOARDING_REQUIRED
+  withdrawalRequestedAt  DateTime?  @map("withdrawal_requested_at") @db.Timestamptz(3)
+  withdrawalScheduledAt  DateTime?  @map("withdrawal_scheduled_at") @db.Timestamptz(3) // 요청 + 30일, 그 전에 로그인하면 취소
+  withdrawalReason       String?    @map("withdrawal_reason")
+  createdAt              DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt              DateTime?  @map("deleted_at") @db.Timestamptz(3)
 
   profileImage                Media?                       @relation("UserProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
   authProviders               AuthProvider[]
@@ -186,7 +190,7 @@ model AuthProvider {
   userId          String           @map("user_id")
   provider        AuthProviderType
   providerUserId  String           @map("provider_user_id") // 소셜 sub / 이메일
-  email           String? // 수단에서 받은 이메일 (EMAIL_LINKED_OTHER_PROVIDER 판단)
+  email           String? // 수단에서 받은 이메일 (화면 표시, EMAIL_LINKED_OTHER_PROVIDER 판단)
   passwordHash    String?          @map("password_hash") // EMAIL만 (argon2/bcrypt)
   emailVerifiedAt DateTime?        @map("email_verified_at") @db.Timestamptz(3) // EMAIL만, null이면 EMAIL_NOT_VERIFIED
   lastUsedAt      DateTime?        @map("last_used_at") @db.Timestamptz(3)
@@ -371,7 +375,7 @@ model ShelterApplicationDocument {
   @@map("shelter_application_documents")
 }
 
-/// 푸시 토큰 (PUT /devices/me로 upsert). client_device_id는 앱이 만든 기기 식별자
+/// 푸시 토큰 (PUT /devices/me로 upsert). client_device_id는 클라이언트가 만든 기기·브라우저 식별자
 model Device {
   id             String         @id // dev_
   userId         String         @map("user_id")
