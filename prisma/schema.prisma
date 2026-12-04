@@ -74,6 +74,7 @@ model Media {
   fundUsageReportMedia         FundUsageReportMedia[]
   messageMedia                 MessageMedia[]
   replyMedia                   ReplyMedia[]
+  postMedia                    PostMedia[]
 
   @@index([ownerUserId])
   @@index([status, createdAt]) // 미사용 파일 정리
@@ -87,6 +88,7 @@ model Hashtag {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   messages MessageHashtag[]
+  posts    PostHashtag[]
 
   @@map("hashtags")
 }
@@ -222,6 +224,8 @@ model User {
   sanctions                        Sanction[]                       @relation("SanctionTarget")
   sanctionsIssued                  Sanction[]                       @relation("SanctionIssuer")
   sanctionsLifted                  Sanction[]                       @relation("SanctionLifter")
+  postLikes                        PostLike[]
+  commentLikes                     CommentLike[]
   animalStatusChanges              AnimalStatusHistory[]            @relation("AnimalStatusChanger")
   animalFavorites                  AnimalFavorite[]
   animalAlerts                     AnimalAlert[]
@@ -380,6 +384,8 @@ model Shelter {
   replies                         Reply[]
   channelReadStates               ChannelReadState[]
   blocks                          ShelterBlock[]
+  comments                        Comment[]
+  schedules                       Schedule[]
   animals                         Animal[]
   messages                        Message[]
   channelNicknames                ChannelNickname[]
@@ -940,6 +946,7 @@ model Animal {
   recommendedIn        AdoptionRecommendation[]
   adoption             Adoption?
   messageTags          MessageAnimal[]
+  posts                Post[]
 
   @@index([shelterId, status, id])
   @@index([status, euthanasiaDate])
@@ -1378,7 +1385,8 @@ model Live {
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  shelter Shelter @relation(fields: [shelterId], references: [id])
+  shelter  Shelter   @relation(fields: [shelterId], references: [id])
+  schedule Schedule?
 
   @@index([shelterId, status])
   @@map("lives")
@@ -1573,6 +1581,19 @@ enum PostType {
   COMMUNITY // 커뮤니티 글
 }
 
+enum CommunityBoard {
+  ADOPTION_REVIEW // 입양 후기
+  FOSTER // 임시보호 정보
+  FREE // 자유
+}
+
+enum ScheduleType {
+  ADOPTION_DAY // 입양 행사
+  VOLUNTEER // 봉사 모집
+  LIVE // 예약 라이브
+  ETC
+}
+
 /// 보호소 이모티콘 세트
 model EmoticonSet {
   id        String            @id // ems_
@@ -1618,45 +1639,121 @@ model EmoticonPurchase {
   @@map("emoticon_purchases")
 }
 
-/// 게시물 (보호소 게시물 / 커뮤니티 글)
+/// 게시물. SHELTER = 보호소 게시물(pst_, 그 보호소 후원자에게만), COMMUNITY = 커뮤니티 글(cpt_).
+/// 좋아요·댓글 API는 공통. like_count는 인기순 정렬용 카운터, 댓글 수는 집계
 model Post {
-  id           String   @id // pst_
-  authorUserId String   @map("author_user_id")
-  shelterId    String?  @map("shelter_id") // type = SHELTER일 때
+  id           String          @id // pst_ (보호소 게시물) / cpt_ (커뮤니티 글)
+  authorUserId String          @map("author_user_id")
+  shelterId    String?         @map("shelter_id") // SHELTER: 작성 보호소, COMMUNITY: 태그한 보호소
+  animalId     String?         @map("animal_id") // 태그한 동물
   type         PostType
-  board        String? // 커뮤니티 게시판 (기능명세서 확정 후 enum 전환)
-  text         String
-  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  board        CommunityBoard? // COMMUNITY만
+  text         String // 최대 2,000자
+  isNotice     Boolean         @default(false) @map("is_notice") // SHELTER 공지 탭
+  isPinned     Boolean         @default(false) @map("is_pinned") // 채널당 1개 (서비스에서 기존 고정 해제)
+  likeCount    Int             @default(0) @map("like_count")
+  viewCount    Int             @default(0) @map("view_count")
+  hiddenAt     DateTime?       @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
+  deletedAt    DateTime?       @map("deleted_at") @db.Timestamptz(3)
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  author   User      @relation(fields: [authorUserId], references: [id])
-  shelter  Shelter?  @relation(fields: [shelterId], references: [id])
+  author   User          @relation(fields: [authorUserId], references: [id])
+  shelter  Shelter?      @relation(fields: [shelterId], references: [id])
+  animal   Animal?       @relation(fields: [animalId], references: [id], onDelete: SetNull)
+  media    PostMedia[]
+  hashtags PostHashtag[]
+  likes    PostLike[]
   comments Comment[]
 
-  @@index([type, board, createdAt])
-  @@index([shelterId, createdAt])
-  @@index([authorUserId])
+  @@index([shelterId, type, id]) // 보호소 게시물 목록·채널 태그 글
+  @@index([type, board, id]) // 커뮤니티 목록 커서
+  @@index([type, likeCount]) // 인기순
+  @@index([authorUserId, type, id])
+  @@index([animalId])
   @@map("posts")
 }
 
-/// 댓글 (parent_comment_id로 대댓글)
+/// 게시물 사진·영상 (최대 10개)
+model PostMedia {
+  postId    String @map("post_id")
+  mediaId   String @map("media_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  post  Post  @relation(fields: [postId], references: [id], onDelete: Cascade)
+  media Media @relation(fields: [mediaId], references: [id])
+
+  @@id([postId, mediaId])
+  @@index([mediaId])
+  @@map("post_media")
+}
+
+model PostHashtag {
+  postId    String   @map("post_id")
+  hashtagId String   @map("hashtag_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3) // 인기 해시태그 집계 기간
+
+  post    Post    @relation(fields: [postId], references: [id], onDelete: Cascade)
+  hashtag Hashtag @relation(fields: [hashtagId], references: [id], onDelete: Cascade)
+
+  @@id([postId, hashtagId])
+  @@index([hashtagId, createdAt])
+  @@map("post_hashtags")
+}
+
+/// 게시물 좋아요 (PUT/DELETE, 멱등)
+model PostLike {
+  postId    String   @map("post_id")
+  userId    String   @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([postId, userId])
+  @@index([userId, createdAt]) // 내가 좋아요한 글
+  @@map("post_likes")
+}
+
+/// 댓글 (대댓글 1단계). 대댓글이 있으면 deleted_at만 찍어 "삭제된 댓글입니다"로 표시
 model Comment {
-  id              String   @id // cmt_
-  postId          String   @map("post_id")
-  userId          String   @map("user_id")
-  parentCommentId String?  @map("parent_comment_id")
-  text            String
-  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id              String    @id // cmt_
+  postId          String    @map("post_id")
+  userId          String    @map("user_id")
+  shelterId       String?   @map("shelter_id") // 보호소로 쓴 댓글 (상단 강조)
+  parentCommentId String?   @map("parent_comment_id")
+  text            String // 최대 500자
+  emoticonId      String?   @map("emoticon_id") // FK 없음 (이모티콘 기능 연결 전)
+  hiddenAt        DateTime? @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  post    Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
-  user    User      @relation(fields: [userId], references: [id])
-  parent  Comment?  @relation("CommentReplies", fields: [parentCommentId], references: [id])
-  replies Comment[] @relation("CommentReplies")
+  post    Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user    User          @relation(fields: [userId], references: [id])
+  shelter Shelter?      @relation(fields: [shelterId], references: [id])
+  parent  Comment?      @relation("CommentReplies", fields: [parentCommentId], references: [id])
+  replies Comment[]     @relation("CommentReplies")
+  likes   CommentLike[]
 
-  @@index([postId, createdAt])
+  @@index([postId, parentCommentId, id]) // 댓글·대댓글 커서
   @@index([parentCommentId])
+  @@index([userId])
   @@map("comments")
+}
+
+/// 댓글 좋아요 (PUT/DELETE, 멱등)
+model CommentLike {
+  commentId String   @map("comment_id")
+  userId    String   @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  comment Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([commentId, userId])
+  @@index([userId])
+  @@map("comment_likes")
 }
 
 /// 팔로우 (사용자 → 사용자)
@@ -1671,4 +1768,23 @@ model Follow {
   @@id([followerId, followingId])
   @@index([followingId])
   @@map("follows")
+}
+
+/// 보호소 일정 (예약 라이브는 live_id로 연결해 자동 포함)
+model Schedule {
+  id        String       @id // sch_
+  shelterId String       @map("shelter_id")
+  title     String
+  type      ScheduleType
+  startAt   DateTime     @map("start_at") @db.Timestamptz(3)
+  endAt     DateTime?    @map("end_at") @db.Timestamptz(3)
+  liveId    String?      @unique @map("live_id")
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+  live    Live?   @relation(fields: [liveId], references: [id], onDelete: Cascade)
+
+  @@index([shelterId, startAt])
+  @@map("schedules")
 }
