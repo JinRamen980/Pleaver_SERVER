@@ -75,6 +75,7 @@ npm run start:dev
    - `prisma migrate deploy` — 마이그레이션이 빈 DB에 적용되는지 확인
    - 마이그레이션 드리프트 검사 — `prisma migrate diff --from-migrations ... --to-schema ... --exit-code`로 `schema.prisma`와 마이그레이션이 일치하는지 확인 (shadow DB: `SHADOW_DATABASE_URL`). 실패하면 `npm run db:migrate -- --name <이름>`으로 마이그레이션을 만들어 커밋
    - 단위 테스트 → e2e 테스트 → 빌드
+   - Swagger 플러그인 스모크 검사 — 빌드된 앱(`node dist/main.js`)을 띄워 `/docs-json`에 플러그인이 만든 스키마가 있는지 `scripts/check-swagger-docs.mjs`로 확인
 2. `docker` 잡 — `check` 통과 후 Docker 이미지 빌드
 
 PR 제목 · 커밋 메시지 규칙은 별도 `PR 규칙 검사` 워크플로우가 검사합니다.

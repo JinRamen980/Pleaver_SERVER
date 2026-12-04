@@ -94,6 +94,16 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Swagger plugin smoke check
+        # Vitest e2e에는 swagger 플러그인이 적용되지 않으므로, 빌드된 앱을 띄워 /docs-json에서 플러그인 스키마를 확인한다.
+        env:
+          NODE_ENV: test
+        run: |
+          node dist/main.js > app.log 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          node scripts/check-swagger-docs.mjs http://localhost:3000 || { cat app.log; exit 1; }
+
   docker:
     runs-on: ubuntu-latest
     needs: check
