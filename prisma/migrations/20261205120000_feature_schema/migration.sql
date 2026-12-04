@@ -1352,6 +1352,9 @@ CREATE INDEX "shelter_applications_status_id_idx" ON "shelter_applications"("sta
 CREATE UNIQUE INDEX "devices_user_id_client_device_id_key" ON "devices"("user_id", "client_device_id");
 
 -- CreateIndex
+CREATE INDEX "sponsorships_shelter_id_status_id_idx" ON "sponsorships"("shelter_id", "status", "id");
+
+-- CreateIndex
 CREATE INDEX "sponsorships_shelter_id_status_started_at_idx" ON "sponsorships"("shelter_id", "status", "started_at");
 
 -- CreateIndex

@@ -646,7 +646,8 @@ model Sponsorship {
   payments       Payment[]
 
   @@unique([userId, shelterId])
-  @@index([shelterId, status, startedAt]) // 멤버 목록·통계
+  @@index([shelterId, status, id]) // 멤버 목록 (공통 커서: id < cursor ORDER BY id DESC)
+  @@index([shelterId, status, startedAt]) // 후원 기간별 통계
   @@index([status, nextBillingAt]) // 정기 결제 스케줄
   @@index([billingKeyId])
   @@map("sponsorships")
