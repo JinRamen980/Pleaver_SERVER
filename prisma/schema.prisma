@@ -62,7 +62,11 @@ model Media {
 
   owner User @relation("MediaOwner", fields: [ownerUserId], references: [id])
 
-  userProfiles User[] @relation("UserProfileImage")
+  userProfiles                User[]                       @relation("UserProfileImage")
+  shelterProfiles             Shelter[]                    @relation("ShelterProfileImage")
+  shelterBanners              Shelter[]                    @relation("ShelterBannerImage")
+  shelterApplicationProfiles  ShelterApplication[]         @relation("ShelterApplicationProfileImage")
+  shelterApplicationDocuments ShelterApplicationDocument[]
 
   @@index([ownerUserId])
   @@index([status, createdAt]) // 미사용 파일 정리
@@ -100,15 +104,17 @@ enum AuthTokenPurpose {
 }
 
 enum ShelterOperationType {
-  PERSONAL // 개인 보호소
-  ORGANIZATION // 단체·법인
-  PUBLIC // 지자체·위탁
+  PUBLIC_CENTER // 지자체 동물보호센터
+  PRIVATE // 민간 보호소
 }
 
+/// 입점 심사: 대기 → 검토 중 → 승인 / 반려 / 보완 요청 (보완 제출 시 다시 PENDING)
 enum ShelterApplicationStatus {
-  PENDING
-  APPROVED
-  REJECTED
+  PENDING // 대기
+  REVIEWING // 검토 중
+  APPROVED // 승인
+  REJECTED // 반려
+  NEEDS_REVISION // 보완 요청
 }
 
 enum DevicePlatform {
@@ -159,6 +165,7 @@ model User {
   following                   Follow[]                     @relation("Following")
   followers                   Follow[]                     @relation("Followers")
   uploadedMedia               Media[]                      @relation("MediaOwner")
+  reviewedShelterApplications ShelterApplication[]         @relation("ShelterApplicationReviewer")
 
   @@index([status, suspendedUntil])
   @@index([withdrawalScheduledAt])
@@ -268,21 +275,31 @@ model ShelterNotificationSetting {
   @@map("shelter_notification_settings")
 }
 
-/// 보호소 (운영자 1명당 1곳)
+/// 보호소 채널 (운영자 1명당 1곳). 입점 승인 시 신청서 내용으로 생성
 model Shelter {
   id                String               @id // shl_
   ownerUserId       String               @unique @map("owner_user_id")
   name              String
+  representative    String // 대표자
   operationType     ShelterOperationType @map("operation_type")
-  address           String
+  intro             String?
+  address           String // 전체 주소 (show_detail_address가 꺼져 있으면 응답에서 숨김)
+  sido              String // 시·도 (지역 필터, region 표시)
+  sigungu           String // 시·군·구
   showDetailAddress Boolean              @default(false) @map("show_detail_address")
   contact           String
-  verified          Boolean              @default(false)
-  isPublished       Boolean              @default(false) @map("is_published")
+  profileImageId    String?              @map("profile_image_id")
+  bannerImageId     String?              @map("banner_image_id")
+  allowMediaSave    Boolean              @default(false) @map("allow_media_save") // 후원자가 채팅 사진·영상 저장 가능
+  verified          Boolean              @default(false) // 인증 배지
+  isPublished       Boolean              @default(false) @map("is_published") // true여야 검색·후원 가능
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   owner                User                         @relation(fields: [ownerUserId], references: [id])
+  profileImage         Media?                       @relation("ShelterProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
+  bannerImage          Media?                       @relation("ShelterBannerImage", fields: [bannerImageId], references: [id], onDelete: SetNull)
+  application          ShelterApplication?
   notificationSettings ShelterNotificationSetting[]
   sponsorships         Sponsorship[]
   settlements          Settlement[]
@@ -293,23 +310,56 @@ model Shelter {
   emoticonSets         EmoticonSet[]
   posts                Post[]
 
+  @@index([isPublished, sido, sigungu])
+  @@index([name])
   @@map("shelters")
 }
 
-/// 보호소 입점 신청
+/// 보호소 입점 신청. 진행 중(PENDING·REVIEWING·NEEDS_REVISION) 신청은 사용자당 1건 (서비스에서 검사)
 model ShelterApplication {
-  id        String                   @id // sha_
-  userId    String                   @map("user_id")
-  status    ShelterApplicationStatus @default(PENDING)
-  reason    String? // 반려 사유
-  createdAt DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                     String                   @id // app_
+  userId                 String                   @map("user_id")
+  status                 ShelterApplicationStatus @default(PENDING)
+  name                   String // 보호소명
+  representative         String // 대표자
+  address                String
+  contact                String
+  operationType          ShelterOperationType     @map("operation_type")
+  intro                  String?
+  profileImageId         String?                  @map("profile_image_id")
+  identityVerificationId String                   @map("identity_verification_id") // 담당자 휴대폰 본인인증 결과 ID (iv_)
+  reason                 String? // 반려·보완 요청 사유 (신청자에게 노출)
+  reviewerUserId         String?                  @map("reviewer_user_id") // 마지막으로 처리한 운영자
+  submittedAt            DateTime                 @default(now()) @map("submitted_at") @db.Timestamptz(3) // 보완 제출 시 갱신
+  reviewedAt             DateTime?                @map("reviewed_at") @db.Timestamptz(3)
+  shelterId              String?                  @unique @map("shelter_id") // 승인으로 만든 채널
+  createdAt              DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id])
+  user         User                         @relation(fields: [userId], references: [id])
+  profileImage Media?                       @relation("ShelterApplicationProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
+  reviewer     User?                        @relation("ShelterApplicationReviewer", fields: [reviewerUserId], references: [id], onDelete: SetNull)
+  shelter      Shelter?                     @relation(fields: [shelterId], references: [id], onDelete: SetNull)
+  documents    ShelterApplicationDocument[]
 
-  @@index([userId])
-  @@index([status, createdAt])
+  @@index([userId, status])
+  @@index([status, id]) // 관리자 목록 커서
   @@map("shelter_applications")
+}
+
+/// 입점 증빙 서류 (동물보호센터 지정서 또는 사업자등록증·고유번호증, purpose DOCUMENT)
+model ShelterApplicationDocument {
+  applicationId String   @map("application_id")
+  mediaId       String   @map("media_id")
+  sortOrder     Int      @default(0) @map("sort_order")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  application ShelterApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  media       Media              @relation(fields: [mediaId], references: [id])
+
+  @@id([applicationId, mediaId])
+  @@index([mediaId])
+  @@map("shelter_application_documents")
 }
 
 /// 푸시 토큰 (PUT /devices/me로 upsert). client_device_id는 앱이 만든 기기 식별자
