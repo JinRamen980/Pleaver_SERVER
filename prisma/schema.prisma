@@ -118,6 +118,23 @@ enum ShelterApplicationStatus {
   APPROVED // 승인
   REJECTED // 반려
   NEEDS_REVISION // 보완 요청
+  SITE_CHECK // 현장 확인
+}
+
+/// 입점 증빙 서류 종류
+enum ShelterDocumentType {
+  DESIGNATION_CERTIFICATE // 동물보호센터 지정서
+  BUSINESS_REGISTRATION // 사업자등록증
+  NONPROFIT_NUMBER_CERTIFICATE // 고유번호증
+  BANKBOOK // 정산 계좌 통장 사본
+  ETC
+}
+
+/// 운영자가 매기는 보호소 운영 상태
+enum ShelterAdminStatus {
+  NORMAL
+  WARNED // 경고
+  SUSPENDED // 운영 정지 (검색·후원 차단)
 }
 
 enum DevicePlatform {
@@ -173,6 +190,8 @@ model User {
   followers                   Follow[]                     @relation("Followers")
   uploadedMedia               Media[]                      @relation("MediaOwner")
   reviewedShelterApplications ShelterApplication[]         @relation("ShelterApplicationReviewer")
+  shelterApplicationMemos     ShelterApplicationMemo[]     @relation("ShelterApplicationMemoAuthor")
+  shelterNoticesCreated       ShelterNotice[]              @relation("ShelterNoticeCreator")
   animalStatusChanges         AnimalStatusHistory[]        @relation("AnimalStatusChanger")
   animalFavorites             AnimalFavorite[]
   animalAlerts                AnimalAlert[]
@@ -302,8 +321,15 @@ model Shelter {
   profileImageId    String?              @map("profile_image_id")
   bannerImageId     String?              @map("banner_image_id")
   allowMediaSave    Boolean              @default(false) @map("allow_media_save") // 후원자가 채팅 사진·영상 저장 가능
+  welcomeMessage    String?              @map("welcome_message") // 후원 시작 시 자동 발송
+  consultationHours String?              @map("consultation_hours") // 상담 가능 시간 안내
+  foundedAt         DateTime?            @map("founded_at") @db.Date
+  adminStatus       ShelterAdminStatus   @default(NORMAL) @map("admin_status")
+  adminStatusReason String?              @map("admin_status_reason")
+  adminStatusAt     DateTime?            @map("admin_status_at") @db.Timestamptz(3)
   verified          Boolean              @default(false) // 인증 배지
   isPublished       Boolean              @default(false) @map("is_published") // true여야 검색·후원 가능
+  publishAt         DateTime?            @map("publish_at") @db.Timestamptz(3) // 승인 시 지정한 채널 공개 예정 시각
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -311,6 +337,7 @@ model Shelter {
   profileImage         Media?                       @relation("ShelterProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
   bannerImage          Media?                       @relation("ShelterBannerImage", fields: [bannerImageId], references: [id], onDelete: SetNull)
   application          ShelterApplication?
+  notices              ShelterNotice[]
   notificationSettings ShelterNotificationSetting[]
   adoptionApplications AdoptionApplication[]
   adoptions            Adoption[]
@@ -324,11 +351,12 @@ model Shelter {
   posts                Post[]
 
   @@index([isPublished, sido, sigungu])
+  @@index([adminStatus])
   @@index([name])
   @@map("shelters")
 }
 
-/// 보호소 입점 신청. 진행 중(PENDING·REVIEWING·NEEDS_REVISION) 신청은 사용자당 1건 (서비스에서 검사)
+/// 보호소 입점 신청. 진행 중(PENDING·REVIEWING·SITE_CHECK·NEEDS_REVISION) 신청은 사용자당 1건 (서비스에서 검사)
 model ShelterApplication {
   id                     String                   @id // app_
   userId                 String                   @map("user_id")
@@ -340,32 +368,45 @@ model ShelterApplication {
   operationType          ShelterOperationType     @map("operation_type")
   intro                  String?
   profileImageId         String?                  @map("profile_image_id")
-  identityVerificationId String                   @map("identity_verification_id") // 담당자 휴대폰 본인인증 결과 ID (iv_)
+  identityVerificationId String                   @map("identity_verification_id") // 담당자 휴대폰 본인인증 결과 ID (PortOne)
+  foundedAt              DateTime?                @map("founded_at") @db.Date
+  businessNumber         String?                  @map("business_number") // 사업자등록번호·고유번호
+  bankCode               String?                  @map("bank_code") // 정산 계좌 (승인 시 settlement_accounts로 복사)
+  accountNumberEncrypted String?                  @map("account_number_encrypted") // 암호화 저장, 로그 금지
+  accountLast4           String?                  @map("account_last4")
+  accountHolderName      String?                  @map("account_holder_name")
   reason                 String? // 반려·보완 요청 사유 (신청자에게 노출)
+  revisionDueAt          DateTime?                @map("revision_due_at") @db.Timestamptz(3) // 보완 제출 기한
   reviewerUserId         String?                  @map("reviewer_user_id") // 마지막으로 처리한 운영자
   submittedAt            DateTime                 @default(now()) @map("submitted_at") @db.Timestamptz(3) // 보완 제출 시 갱신
-  reviewedAt             DateTime?                @map("reviewed_at") @db.Timestamptz(3)
+  reviewStartedAt        DateTime?                @map("review_started_at") @db.Timestamptz(3)
+  siteCheckedAt          DateTime?                @map("site_checked_at") @db.Timestamptz(3)
+  revisionRequestedAt    DateTime?                @map("revision_requested_at") @db.Timestamptz(3)
+  reviewedAt             DateTime?                @map("reviewed_at") @db.Timestamptz(3) // 승인·반려 시각
   shelterId              String?                  @unique @map("shelter_id") // 승인으로 만든 채널
   createdAt              DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt              DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user         User                         @relation(fields: [userId], references: [id])
-  profileImage Media?                       @relation("ShelterApplicationProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
-  reviewer     User?                        @relation("ShelterApplicationReviewer", fields: [reviewerUserId], references: [id], onDelete: SetNull)
-  shelter      Shelter?                     @relation(fields: [shelterId], references: [id], onDelete: SetNull)
-  documents    ShelterApplicationDocument[]
+  user          User                             @relation(fields: [userId], references: [id])
+  profileImage  Media?                           @relation("ShelterApplicationProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
+  reviewer      User?                            @relation("ShelterApplicationReviewer", fields: [reviewerUserId], references: [id], onDelete: SetNull)
+  shelter       Shelter?                         @relation(fields: [shelterId], references: [id], onDelete: SetNull)
+  documents     ShelterApplicationDocument[]
+  revisionItems ShelterApplicationRevisionItem[]
+  memos         ShelterApplicationMemo[]
 
   @@index([userId, status])
   @@index([status, id]) // 관리자 목록 커서
   @@map("shelter_applications")
 }
 
-/// 입점 증빙 서류 (동물보호센터 지정서 또는 사업자등록증·고유번호증, purpose DOCUMENT)
+/// 입점 증빙 서류 (purpose DOCUMENT, 운영자만 서명 URL로 열람)
 model ShelterApplicationDocument {
-  applicationId String   @map("application_id")
-  mediaId       String   @map("media_id")
-  sortOrder     Int      @default(0) @map("sort_order")
-  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  applicationId String              @map("application_id")
+  mediaId       String              @map("media_id")
+  type          ShelterDocumentType
+  sortOrder     Int                 @default(0) @map("sort_order")
+  createdAt     DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
 
   application ShelterApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
   media       Media              @relation(fields: [mediaId], references: [id])
@@ -373,6 +414,53 @@ model ShelterApplicationDocument {
   @@id([applicationId, mediaId])
   @@index([mediaId])
   @@map("shelter_application_documents")
+}
+
+/// 보완 요청 항목 (서류 종류별 코멘트)
+model ShelterApplicationRevisionItem {
+  id            String               @id // sri_
+  applicationId String               @map("application_id")
+  documentType  ShelterDocumentType? @map("document_type") // null이면 신청 정보 항목
+  comment       String
+  resolvedAt    DateTime?            @map("resolved_at") @db.Timestamptz(3) // 보완 제출 시
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  application ShelterApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId])
+  @@map("shelter_application_revision_items")
+}
+
+/// 입점 심사 운영자 메모 (내부용, 신청자에게 노출 안 함)
+model ShelterApplicationMemo {
+  id            String   @id // sam_
+  applicationId String   @map("application_id")
+  authorUserId  String   @map("author_user_id")
+  content       String
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  application ShelterApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  author      User               @relation("ShelterApplicationMemoAuthor", fields: [authorUserId], references: [id])
+
+  @@index([applicationId, createdAt])
+  @@map("shelter_application_memos")
+}
+
+/// 운영자가 보호소에 보내는 공지·경고 안내
+model ShelterNotice {
+  id              String    @id // snt_
+  shelterId       String    @map("shelter_id")
+  title           String
+  body            String
+  createdByUserId String    @map("created_by_user_id")
+  readAt          DateTime? @map("read_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  shelter   Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+  createdBy User    @relation("ShelterNoticeCreator", fields: [createdByUserId], references: [id])
+
+  @@index([shelterId, id])
+  @@map("shelter_notices")
 }
 
 /// 푸시 토큰 (PUT /devices/me로 upsert). client_device_id는 클라이언트가 만든 기기·브라우저 식별자
