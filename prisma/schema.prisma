@@ -550,6 +550,7 @@ enum SponsorshipStatus {
 }
 
 enum PaymentStatus {
+  PENDING // 결제 요청 전 기록 (pg_payment_id 선점). 응답·웹훅·재조회로 확정
   PAID // 결제 완료
   FAILED // 결제 실패
   CANCELLED // 결제 취소
@@ -650,6 +651,8 @@ model Sponsorship {
 }
 
 /// 결제 내역 (결제 1회 = 1행). pg_payment_id는 서버가 만든 PortOne paymentId로 결제·웹훅 멱등성 보장.
+/// PortOne 결제 요청 전에 pg_payment_id를 선점한 PENDING 행을 먼저 만들고(트랜잭션 안에서 HTTP 대기 금지),
+/// 응답·웹훅·재조회로 PAID/FAILED를 확정한다. 재시도(BullMQ)는 같은 pg_payment_id를 다시 써서 이중 결제를 막는다.
 /// 결제 기록은 탈퇴 후에도 5년 보관
 model Payment {
   id               String        @id // pay_
@@ -661,7 +664,7 @@ model Payment {
   amount           Int // 결제액 (부가세 포함, 원)
   vat              Int // 부가세 (원)
   pgFee            Int           @default(0) @map("pg_fee") // PG 수수료 (원)
-  status           PaymentStatus
+  status           PaymentStatus @default(PENDING)
   attempt          Int           @default(1) // 같은 주기 재시도 회차
   periodStart      DateTime?     @map("period_start") @db.Timestamptz(3) // 이 결제가 덮는 후원 기간
   periodEnd        DateTime?     @map("period_end") @db.Timestamptz(3)

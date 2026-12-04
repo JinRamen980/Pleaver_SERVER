@@ -30,7 +30,7 @@ CREATE TYPE "ShelterDocumentType" AS ENUM ('DESIGNATION_CERTIFICATE', 'BUSINESS_
 CREATE TYPE "ShelterAdminStatus" AS ENUM ('NORMAL', 'WARNED', 'SUSPENDED');
 
 -- CreateEnum
-CREATE TYPE "PaymentStatus" AS ENUM ('PAID', 'FAILED', 'CANCELLED', 'REFUNDED');
+CREATE TYPE "PaymentStatus" AS ENUM ('PENDING', 'PAID', 'FAILED', 'CANCELLED', 'REFUNDED');
 
 -- CreateEnum
 CREATE TYPE "WebhookEventStatus" AS ENUM ('RECEIVED', 'PROCESSED', 'FAILED');
@@ -622,7 +622,7 @@ CREATE TABLE "payments" (
     "amount" INTEGER NOT NULL,
     "vat" INTEGER NOT NULL,
     "pg_fee" INTEGER NOT NULL DEFAULT 0,
-    "status" "PaymentStatus" NOT NULL,
+    "status" "PaymentStatus" NOT NULL DEFAULT 'PENDING',
     "attempt" INTEGER NOT NULL DEFAULT 1,
     "period_start" TIMESTAMPTZ(3),
     "period_end" TIMESTAMPTZ(3),
