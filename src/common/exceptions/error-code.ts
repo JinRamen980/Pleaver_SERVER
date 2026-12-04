@@ -3,12 +3,20 @@ import { HttpStatus } from '@nestjs/common';
 interface ErrorSpec {
   status: HttpStatus;
   message: string;
+  /** 응답 code를 키와 다르게 써야 할 때 (같은 code가 상태 코드만 다르게 쓰이는 경우) */
+  code?: string;
 }
 
-const defineErrorCodes = <T extends Record<string, ErrorSpec>>(specs: T) =>
-  Object.fromEntries(Object.entries(specs).map(([code, spec]) => [code, { code, ...spec }])) as {
-    readonly [K in keyof T]: T[K] & { code: K };
+type ErrorCodes<T extends Record<string, ErrorSpec>> = {
+  readonly [K in keyof T]: Omit<T[K], 'code'> & {
+    code: T[K] extends { code: infer C extends string } ? C : K;
   };
+};
+
+const defineErrorCodes = <const T extends Record<string, ErrorSpec>>(specs: T) =>
+  Object.fromEntries(
+    Object.entries(specs).map(([key, spec]) => [key, { ...spec, code: spec.code ?? key }]),
+  ) as ErrorCodes<T>;
 
 /**
  * 에러 코드는 이 파일 한 곳에서만 관리한다 (상태 코드 · 메시지 함께).
