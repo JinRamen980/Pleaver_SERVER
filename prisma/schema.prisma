@@ -75,6 +75,7 @@ model Media {
   messageMedia                 MessageMedia[]
   replyMedia                   ReplyMedia[]
   postMedia                    PostMedia[]
+  liveThumbnails               Live[]                           @relation("LiveThumbnail")
 
   @@index([ownerUserId])
   @@index([status, createdAt]) // 미사용 파일 정리
@@ -89,6 +90,7 @@ model Hashtag {
 
   messages MessageHashtag[]
   posts    PostHashtag[]
+  lives    LiveHashtag[]
 
   @@map("hashtags")
 }
@@ -228,6 +230,10 @@ model User {
   commentLikes                     CommentLike[]
   inquiries                        Inquiry[]                        @relation("InquiryAuthor")
   inquiriesAnswered                Inquiry[]                        @relation("InquiryAnswerer")
+  liveViews                        LiveViewer[]
+  liveKicks                        LiveKick[]                       @relation("LiveKickTarget")
+  liveKicksGiven                   LiveKick[]                       @relation("LiveKicker")
+  liveClips                        LiveClip[]                       @relation("LiveClipCreator")
   animalStatusChanges              AnimalStatusHistory[]            @relation("AnimalStatusChanger")
   animalFavorites                  AnimalFavorite[]
   animalAlerts                     AnimalAlert[]
@@ -948,6 +954,7 @@ model Animal {
   recommendedIn        AdoptionRecommendation[]
   adoption             Adoption?
   messageTags          MessageAnimal[]
+  liveTags             LiveAnimal[]
   posts                Post[]
 
   @@index([shelterId, status, id])
@@ -1207,9 +1214,25 @@ enum MessageStatus {
 }
 
 enum LiveStatus {
-  SCHEDULED
-  LIVE
-  ENDED
+  SCHEDULED // 예약
+  LIVE // 방송 중
+  ENDED // 종료
+  CANCELED // 예약 취소
+}
+
+/// 다시보기 (LiveKit Egress → HLS, 30일 보관)
+enum VodStatus {
+  NONE // 저장 안 함 (save_vod = false)
+  PROCESSING // Egress 진행 중
+  READY
+  FAILED
+  EXPIRED // 보관 기간 지나 삭제
+}
+
+enum LiveClipStatus {
+  PROCESSING
+  READY
+  FAILED
 }
 
 enum VodVisibility {
@@ -1375,23 +1398,135 @@ model ChannelNickname {
   @@map("channel_nicknames")
 }
 
-/// 라이브 방송
+/// 라이브 방송 (LiveKit). 서버가 room_name으로 송출·시청 토큰을 발급하고, LiveKit 웹훅으로 상태·시청자 수를 반영.
+/// 현재 시청자 수는 Redis, 최고 동시 시청자·하트 수만 저장. 누적 시청자는 live_viewers 집계
 model Live {
-  id            String        @id // liv_
-  shelterId     String        @map("shelter_id")
-  title         String
-  status        LiveStatus    @default(SCHEDULED)
-  vodVisibility VodVisibility @default(SPONSORS_ONLY) @map("vod_visibility")
-  startedAt     DateTime?     @map("started_at") @db.Timestamptz(3)
-  endedAt       DateTime?     @map("ended_at") @db.Timestamptz(3)
-  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id               String        @id // liv_
+  shelterId        String        @map("shelter_id")
+  title            String
+  description      String?
+  status           LiveStatus    @default(SCHEDULED)
+  roomName         String        @unique @map("room_name") // LiveKit room
+  membersOnly      Boolean       @default(true) @map("members_only") // 후원자만 시청
+  saveVod          Boolean       @default(true) @map("save_vod")
+  vodVisibility    VodVisibility @default(SPONSORS_ONLY) @map("vod_visibility")
+  thumbnailMediaId String?       @map("thumbnail_media_id")
+  scheduledAt      DateTime?     @map("scheduled_at") @db.Timestamptz(3)
+  startedAt        DateTime?     @map("started_at") @db.Timestamptz(3)
+  endedAt          DateTime?     @map("ended_at") @db.Timestamptz(3)
+  publisherLeftAt  DateTime?     @map("publisher_left_at") @db.Timestamptz(3) // 송출 끊김 5분 지나면 자동 종료
+  peakViewers      Int           @default(0) @map("peak_viewers")
+  heartCount       Int           @default(0) @map("heart_count")
+  vodStatus        VodStatus     @default(NONE) @map("vod_status")
+  egressId         String?       @unique @map("egress_id") // LiveKit Egress ID
+  vodPlaylistKey   String?       @map("vod_playlist_key") // S3 HLS 플레이리스트 키
+  vodDurationMs    Int?          @map("vod_duration_ms")
+  vodExpiresAt     DateTime?     @map("vod_expires_at") @db.Timestamptz(3) // 종료 + 30일
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  shelter  Shelter   @relation(fields: [shelterId], references: [id])
-  schedule Schedule?
+  shelter        Shelter       @relation(fields: [shelterId], references: [id])
+  thumbnailMedia Media?        @relation("LiveThumbnail", fields: [thumbnailMediaId], references: [id], onDelete: SetNull)
+  schedule       Schedule?
+  animals        LiveAnimal[]
+  hashtags       LiveHashtag[]
+  viewers        LiveViewer[]
+  kicks          LiveKick[]
+  clips          LiveClip[]
 
-  @@index([shelterId, status])
+  @@index([shelterId, status, id])
+  @@index([status, scheduledAt]) // 전체 라이브·예약 목록
+  @@index([vodStatus, vodExpiresAt]) // 보관 만료 정리
   @@map("lives")
+}
+
+/// 라이브에 태그한 동물
+model LiveAnimal {
+  liveId    String @map("live_id")
+  animalId  String @map("animal_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  live   Live   @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  animal Animal @relation(fields: [animalId], references: [id], onDelete: Cascade)
+
+  @@id([liveId, animalId])
+  @@index([animalId])
+  @@map("live_animals")
+}
+
+model LiveHashtag {
+  liveId    String @map("live_id")
+  hashtagId String @map("hashtag_id")
+
+  live    Live    @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  hashtag Hashtag @relation(fields: [hashtagId], references: [id], onDelete: Cascade)
+
+  @@id([liveId, hashtagId])
+  @@index([hashtagId])
+  @@map("live_hashtags")
+}
+
+/// 라이브 시청 기록 (사용자당 1행, 누적 시청자 수·멤버별 시청 수)
+model LiveViewer {
+  liveId        String   @map("live_id")
+  userId        String   @map("user_id")
+  firstJoinedAt DateTime @default(now()) @map("first_joined_at") @db.Timestamptz(3)
+  lastJoinedAt  DateTime @default(now()) @map("last_joined_at") @db.Timestamptz(3)
+
+  live Live @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([liveId, userId])
+  @@index([userId])
+  @@map("live_viewers")
+}
+
+/// 라이브 강퇴 (다시 입장 불가, LiveKit 참가자도 제거)
+model LiveKick {
+  liveId         String   @map("live_id")
+  userId         String   @map("user_id")
+  reason         String?
+  kickedByUserId String?  @map("kicked_by_user_id")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  live     Live  @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  user     User  @relation("LiveKickTarget", fields: [userId], references: [id], onDelete: Cascade)
+  kickedBy User? @relation("LiveKicker", fields: [kickedByUserId], references: [id], onDelete: SetNull)
+
+  @@id([liveId, userId])
+  @@index([userId])
+  @@map("live_kicks")
+}
+
+/// 하이라이트 클립 (다시보기 구간을 잘라 만든 영상)
+model LiveClip {
+  id              String         @id // lcp_
+  liveId          String         @map("live_id")
+  title           String
+  startOffsetMs   Int            @map("start_offset_ms")
+  endOffsetMs     Int            @map("end_offset_ms")
+  status          LiveClipStatus @default(PROCESSING)
+  storageKey      String?        @map("storage_key") // 완성된 영상 키 (URL은 키로 만든다)
+  createdByUserId String?        @map("created_by_user_id")
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  live      Live  @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("LiveClipCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([liveId, id])
+  @@map("live_clips")
+}
+
+/// LiveKit 웹훅 수신 기록 (event id로 중복 처리 방지)
+model LiveWebhookEvent {
+  id        String   @id // LiveKit 이벤트 ID
+  type      String // room_started, participant_left, egress_ended 등
+  liveId    String?  @map("live_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([liveId])
+  @@map("live_webhook_events")
 }
 
 // ─────────────────────────────────────────────
