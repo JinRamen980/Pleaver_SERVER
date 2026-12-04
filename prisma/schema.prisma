@@ -62,6 +62,8 @@ model Media {
 
   owner User @relation("MediaOwner", fields: [ownerUserId], references: [id])
 
+  userProfiles User[] @relation("UserProfileImage")
+
   @@index([ownerUserId])
   @@index([status, createdAt]) // 미사용 파일 정리
   @@map("media")
@@ -77,10 +79,24 @@ enum Role {
   ADMIN // 운영자
 }
 
-enum SocialProvider {
-  KAKAO
-  APPLE
+/// 로그인 수단. EMAIL은 이메일+비밀번호
+enum AuthProviderType {
   GOOGLE
+  KAKAO
+  NAVER
+  APPLE
+  EMAIL
+}
+
+enum UserStatus {
+  ACTIVE // 정상
+  SUSPENDED // 기간 정지 (suspended_until까지)
+  BANNED // 영구 정지
+}
+
+enum AuthTokenPurpose {
+  EMAIL_VERIFICATION // 이메일 인증 (24시간, ev_)
+  PASSWORD_RESET // 비밀번호 재설정 (30분, pr_)
 }
 
 enum ShelterOperationType {
@@ -100,50 +116,156 @@ enum DevicePlatform {
   ANDROID
 }
 
-/// 사용자 (후원자·보호소 운영자·운영자). 탈퇴는 deleted_at 소프트 삭제
+/// 사용자 (후원자·보호소 운영자·운영자).
+/// 가입 정보 입력(onboarded_at) 전에는 nickname이 비어 있다. 탈퇴는 30일 유예 후 deleted_at 소프트 삭제
 model User {
-  id              String    @id // usr_
-  nickname        String    @unique
-  birthDate       DateTime? @map("birth_date") @db.Date
-  profileImageUrl String?   @map("profile_image_url")
-  bio             String?
-  role            Role      @default(DONOR)
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+  id                    String     @id // usr_
+  nickname              String?    @unique // 2~12자, 전체 중복 불가
+  nicknameChangedAt     DateTime?  @map("nickname_changed_at") @db.Timestamptz(3) // 30일 1회 변경 제한
+  birthDate             DateTime?  @map("birth_date") @db.Date
+  profileImageId        String?    @map("profile_image_id")
+  bio                   String? // 50자
+  role                  Role       @default(DONOR)
+  status                UserStatus @default(ACTIVE)
+  suspendedUntil        DateTime?  @map("suspended_until") @db.Timestamptz(3)
+  termsAgreedAt         DateTime?  @map("terms_agreed_at") @db.Timestamptz(3)
+  privacyAgreedAt       DateTime?  @map("privacy_agreed_at") @db.Timestamptz(3)
+  marketingAgreedAt     DateTime?  @map("marketing_agreed_at") @db.Timestamptz(3) // null이면 마케팅 수신 거부 (알림 설정 marketing과 같은 값)
+  onboardedAt           DateTime?  @map("onboarded_at") @db.Timestamptz(3) // null이면 ONBOARDING_REQUIRED
+  withdrawalRequestedAt DateTime?  @map("withdrawal_requested_at") @db.Timestamptz(3)
+  withdrawalScheduledAt DateTime?  @map("withdrawal_scheduled_at") @db.Timestamptz(3) // 요청 + 30일, 그 전에 로그인하면 취소
+  withdrawalReason      String?    @map("withdrawal_reason")
+  createdAt             DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt             DateTime?  @map("deleted_at") @db.Timestamptz(3)
 
-  authProviders        AuthProvider[]
-  shelter              Shelter?
-  shelterApplications  ShelterApplication[]
-  devices              Device[]
-  sponsorships         Sponsorship[]
-  adoptionApplications AdoptionApplication[]
-  adoptions            Adoption[]
-  replies              Reply[]
-  channelNicknames     ChannelNickname[]
-  emoticonPurchases    EmoticonPurchase[]
-  posts                Post[]
-  comments             Comment[]
-  following            Follow[]              @relation("Following")
-  followers            Follow[]              @relation("Followers")
-  uploadedMedia        Media[]               @relation("MediaOwner")
+  profileImage                Media?                       @relation("UserProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
+  authProviders               AuthProvider[]
+  authSessions                AuthSession[]
+  authTokens                  AuthToken[]
+  notificationSetting         NotificationSetting?
+  shelterNotificationSettings ShelterNotificationSetting[]
+  shelter                     Shelter?
+  shelterApplications         ShelterApplication[]
+  devices                     Device[]
+  sponsorships                Sponsorship[]
+  adoptionApplications        AdoptionApplication[]
+  adoptions                   Adoption[]
+  replies                     Reply[]
+  channelNicknames            ChannelNickname[]
+  emoticonPurchases           EmoticonPurchase[]
+  posts                       Post[]
+  comments                    Comment[]
+  following                   Follow[]                     @relation("Following")
+  followers                   Follow[]                     @relation("Followers")
+  uploadedMedia               Media[]                      @relation("MediaOwner")
 
+  @@index([status, suspendedUntil])
+  @@index([withdrawalScheduledAt])
   @@map("users")
 }
 
-/// 소셜 로그인 연결
+/// 로그인 수단 연결 (한 계정에 여러 개, 마지막 하나는 해제 불가).
+/// EMAIL은 provider_user_id = 정규화한 이메일, password_hash·email_verified_at 사용
 model AuthProvider {
-  id             String         @id // aup_
-  userId         String         @map("user_id")
-  provider       SocialProvider
-  providerUserId String         @map("provider_user_id")
-  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  id              String           @id // aup_
+  userId          String           @map("user_id")
+  provider        AuthProviderType
+  providerUserId  String           @map("provider_user_id") // 소셜 sub / 이메일
+  email           String? // 수단에서 받은 이메일 (EMAIL_LINKED_OTHER_PROVIDER 판단)
+  passwordHash    String?          @map("password_hash") // EMAIL만 (argon2/bcrypt)
+  emailVerifiedAt DateTime?        @map("email_verified_at") @db.Timestamptz(3) // EMAIL만, null이면 EMAIL_NOT_VERIFIED
+  lastUsedAt      DateTime?        @map("last_used_at") @db.Timestamptz(3)
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([provider, providerUserId])
-  @@index([userId])
+  @@unique([userId, provider]) // 계정당 수단 종류별 1개
+  @@index([email])
   @@map("auth_providers")
+}
+
+/// 로그인 세션 (기기 1대 = 1세션). Access Token에 세션 ID를 넣어 로그아웃 시 해당 기기 푸시 토큰을 지운다
+model AuthSession {
+  id         String    @id // ses_
+  userId     String    @map("user_id")
+  deviceId   String?   @map("device_id") // PUT /devices/me 때 연결
+  lastUsedAt DateTime  @default(now()) @map("last_used_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3) // 로그아웃·재사용 탐지·비밀번호 재설정
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device        Device?        @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  refreshTokens RefreshToken[]
+
+  @@index([userId, revokedAt])
+  @@index([deviceId])
+  @@map("auth_sessions")
+}
+
+/// Refresh Token (14일, Rotation). 원문은 저장하지 않고 SHA-256 해시만.
+/// used_at이 있는 토큰이 다시 오면 탈취 의심 → 계정 전체 세션 폐기 (REFRESH_TOKEN_REUSED)
+model RefreshToken {
+  id        String    @id // rft_
+  sessionId String    @map("session_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3) // 재발급에 쓰여 교체된 시각
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([expiresAt]) // 만료 토큰 정리
+  @@map("refresh_tokens")
+}
+
+/// 이메일 인증·비밀번호 재설정 토큰. 원문(ev_/pr_)은 메일로만 보내고 해시만 저장, 1회용
+model AuthToken {
+  id        String           @id // atk_
+  userId    String           @map("user_id")
+  purpose   AuthTokenPurpose
+  tokenHash String           @unique @map("token_hash")
+  expiresAt DateTime         @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime?        @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@map("auth_tokens")
+}
+
+/// 사용자 단위 알림 설정 (행이 없으면 기본값 true). 마케팅 수신은 users.marketing_agreed_at
+model NotificationSetting {
+  userId             String   @id @map("user_id")
+  newFollower        Boolean  @default(true) @map("new_follower")
+  nearbyUrgentAnimal Boolean  @default(true) @map("nearby_urgent_animal")
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_settings")
+}
+
+/// 보호소별 알림 설정 (행이 없으면 기본값 true)
+model ShelterNotificationSetting {
+  userId    String   @map("user_id")
+  shelterId String   @map("shelter_id")
+  message   Boolean  @default(true)
+  live      Boolean  @default(true)
+  post      Boolean  @default(true)
+  adoption  Boolean  @default(true)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+
+  @@id([userId, shelterId])
+  @@index([shelterId])
+  @@map("shelter_notification_settings")
 }
 
 /// 보호소 (운영자 1명당 1곳)
@@ -160,15 +282,16 @@ model Shelter {
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  owner            User              @relation(fields: [ownerUserId], references: [id])
-  sponsorships     Sponsorship[]
-  settlements      Settlement[]
-  animals          Animal[]
-  messages         Message[]
-  channelNicknames ChannelNickname[]
-  lives            Live[]
-  emoticonSets     EmoticonSet[]
-  posts            Post[]
+  owner                User                         @relation(fields: [ownerUserId], references: [id])
+  notificationSettings ShelterNotificationSetting[]
+  sponsorships         Sponsorship[]
+  settlements          Settlement[]
+  animals              Animal[]
+  messages             Message[]
+  channelNicknames     ChannelNickname[]
+  lives                Live[]
+  emoticonSets         EmoticonSet[]
+  posts                Post[]
 
   @@map("shelters")
 }
@@ -189,18 +312,22 @@ model ShelterApplication {
   @@map("shelter_applications")
 }
 
-/// 푸시 토큰
+/// 푸시 토큰 (PUT /devices/me로 upsert). client_device_id는 앱이 만든 기기 식별자
 model Device {
-  id        String         @id // dev_
-  userId    String         @map("user_id")
-  platform  DevicePlatform
-  pushToken String         @unique @map("push_token")
-  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id             String         @id // dev_
+  userId         String         @map("user_id")
+  clientDeviceId String         @map("client_device_id")
+  platform       DevicePlatform
+  pushToken      String         @unique @map("push_token")
+  appVersion     String?        @map("app_version")
+  language       String         @default("ko") // ko | en | ja | zh-CN (푸시 문구 번역)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions AuthSession[]
 
-  @@index([userId])
+  @@unique([userId, clientDeviceId])
   @@map("devices")
 }
 
