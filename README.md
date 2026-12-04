@@ -41,6 +41,15 @@ npm run start:dev
 - 헬스 체크: `GET http://localhost:3000/health`, `GET http://localhost:3000/ready` (DB · Redis 확인)
 - API: `http://localhost:3000/v1/...`
 - WebSocket: `ws://localhost:3000/v1/ws` (Socket.IO)
+- API 문서(Swagger): `http://localhost:3000/docs`, OpenAPI JSON: `http://localhost:3000/docs-json` — `NODE_ENV=production`에서는 열리지 않음
+
+## API 문서 (Swagger)
+
+- DTO 스키마는 Nest CLI swagger 플러그인(`nest-cli.json`)이 class-validator 데코레이터와 JSDoc 주석으로 자동 생성합니다. 프로퍼티 위 `/** 설명 */` 주석이 문서 설명이 되고, 컨트롤러 메서드 주석은 API 요약이 됩니다. (플러그인은 `nest build` / `nest start`에서만 동작하며 Vitest에는 적용되지 않습니다.)
+- 공통 도구:
+  - `@ApiCursorPageResponse(ItemResponseDto)` — 커서 페이지 응답(`items`, `nextCursor`, `hasNext`)
+  - `@ApiErrorResponse(ErrorCode.UNAUTHORIZED, ErrorCode.SHELTER_NOT_FOUND)` — 에러 코드를 상태 코드별 `{ code, message }` 예시로
+  - `@ApiBearerAuth()` — 토큰이 필요한 컨트롤러
 
 ## 스크립트
 
@@ -57,6 +66,19 @@ npm run start:dev
 | `npm run db:deploy`                    | 마이그레이션 적용 (배포)        |
 | `npm run db:studio`                    | Prisma Studio                   |
 
+## CI (GitHub Actions)
+
+`develop` · `main` 대상 PR과 push마다 `.github/workflows/ci.yml`이 실행됩니다.
+
+1. `check` 잡 — PostgreSQL 17 · Redis 7 서비스 컨테이너를 띄우고 순서대로 실행
+   - lint → format 검사 → typecheck
+   - `prisma migrate deploy` — 마이그레이션이 빈 DB에 적용되는지 확인
+   - 마이그레이션 드리프트 검사 — `prisma migrate diff --from-migrations ... --to-schema ... --exit-code`로 `schema.prisma`와 마이그레이션이 일치하는지 확인 (shadow DB: `SHADOW_DATABASE_URL`). 실패하면 `npm run db:migrate -- --name <이름>`으로 마이그레이션을 만들어 커밋
+   - 단위 테스트 → e2e 테스트 → 빌드
+2. `docker` 잡 — `check` 통과 후 Docker 이미지 빌드
+
+PR 제목 · 커밋 메시지 규칙은 별도 `PR 규칙 검사` 워크플로우가 검사합니다.
+
 ## 폴더 구조
 
 ```txt
@@ -64,9 +86,9 @@ src/
   main.ts                 # 부트스트랩 (전역 prefix /v1, ValidationPipe, 필터, WS 어댑터)
   instrument.ts           # Sentry 초기화 (main.ts의 첫 import)
   app.module.ts
-  config/                 # 환경 변수 스키마 · 검증
+  config/                 # 환경 변수 스키마 · 검증, Swagger 설정
   common/
-    decorators/           # @CurrentUser, @Roles
+    decorators/           # @CurrentUser, @Roles, Swagger 응답 데코레이터
     guards/               # JwtAuthGuard, RolesGuard
     filters/              # 전역 예외 필터 → { code, message }
     interceptors/         # 요청 로그
