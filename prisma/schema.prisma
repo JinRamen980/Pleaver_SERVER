@@ -72,10 +72,23 @@ model Media {
   adoptionContracts            Adoption[]                       @relation("AdoptionContract")
   settlementAccountDocuments   SettlementAccountChangeRequest[] @relation("SettlementAccountDocument")
   fundUsageReportMedia         FundUsageReportMedia[]
+  messageMedia                 MessageMedia[]
+  replyMedia                   ReplyMedia[]
 
   @@index([ownerUserId])
   @@index([status, createdAt]) // 미사용 파일 정리
   @@map("media")
+}
+
+/// 해시태그 (메시지·커뮤니티 글·라이브 공통, 본문에서 추출). name은 # 없이 소문자 정규화
+model Hashtag {
+  id        String   @id // htg_
+  name      String   @unique
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  messages MessageHashtag[]
+
+  @@map("hashtags")
 }
 
 // ─────────────────────────────────────────────
@@ -198,6 +211,17 @@ model User {
   payments                         Payment[]
   reviewedSettlementAccountChanges SettlementAccountChangeRequest[] @relation("SettlementAccountChangeReviewer")
   settlementLogs                   SettlementLog[]                  @relation("SettlementLogActor")
+  messageHearts                    MessageHeart[]
+  channelReadStates                ChannelReadState[]
+  blocksGiven                      UserBlock[]                      @relation("BlocksGiven")
+  blocksReceived                   UserBlock[]                      @relation("BlocksReceived")
+  shelterBlocks                    ShelterBlock[]
+  reportsAgainst                   Report[]                         @relation("ReportTargetUser")
+  reportsResolved                  Report[]                         @relation("ReportResolver")
+  reportEntries                    ReportEntry[]                    @relation("ReportEntryReporter")
+  sanctions                        Sanction[]                       @relation("SanctionTarget")
+  sanctionsIssued                  Sanction[]                       @relation("SanctionIssuer")
+  sanctionsLifted                  Sanction[]                       @relation("SanctionLifter")
   animalStatusChanges              AnimalStatusHistory[]            @relation("AnimalStatusChanger")
   animalFavorites                  AnimalFavorite[]
   animalAlerts                     AnimalAlert[]
@@ -353,6 +377,9 @@ model Shelter {
   settlementAccountChangeRequests SettlementAccountChangeRequest[]
   payments                        Payment[]
   fundUsageReports                FundUsageReport[]
+  replies                         Reply[]
+  channelReadStates               ChannelReadState[]
+  blocks                          ShelterBlock[]
   animals                         Animal[]
   messages                        Message[]
   channelNicknames                ChannelNickname[]
@@ -912,7 +939,7 @@ model Animal {
   applicationDrafts    AdoptionApplicationDraft[]
   recommendedIn        AdoptionRecommendation[]
   adoption             Adoption?
-  messages             Message[]
+  messageTags          MessageAnimal[]
 
   @@index([shelterId, status, id])
   @@index([status, euthanasiaDate])
@@ -1160,6 +1187,14 @@ enum MessageType {
   IMAGE
   VIDEO
   AUDIO
+  EMOTICON
+}
+
+/// 예약 → 발송 → (5분 내 또는 예약 중) 취소
+enum MessageStatus {
+  SCHEDULED
+  SENT
+  CANCELED
 }
 
 enum LiveStatus {
@@ -1174,51 +1209,152 @@ enum VodVisibility {
   PRIVATE // 비공개
 }
 
-/// 보호소 → 후원자 1:N 메시지 (보호소 채널)
+/// 보호소 → 후원자 1:N 메시지 (보호소 채널). 태그한 동물 시점으로 표시, {nickname}은 그대로 저장.
+/// 읽음 수는 channel_read_states로 계산, 답장·하트 수는 집계
 model Message {
-  id            String      @id // msg_
-  shelterId     String      @map("shelter_id")
-  animalId      String?     @map("animal_id") // 근황 대상 동물 태그
-  type          MessageType @default(TEXT)
+  id            String        @id // msg_
+  shelterId     String        @map("shelter_id")
+  type          MessageType   @default(TEXT)
   text          String?
-  quotedReplyId String?     @map("quoted_reply_id") // 후원자 답장 인용
-  scheduledAt   DateTime?   @map("scheduled_at") @db.Timestamptz(3) // 예약 발송
-  sentAt        DateTime?   @map("sent_at") @db.Timestamptz(3)
-  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  emoticonId    String?       @map("emoticon_id") // 이모티콘 ID (이모티콘 기능 연결 전이라 FK 없음)
+  status        MessageStatus @default(SENT)
+  allowReplies  Boolean       @default(true) @map("allow_replies")
+  sendPush      Boolean       @default(true) @map("send_push")
+  quotedReplyId String?       @map("quoted_reply_id") // 후원자 답장 인용 (작성자 비공개)
+  scheduledAt   DateTime?     @map("scheduled_at") @db.Timestamptz(3) // 예약 발송
+  sentAt        DateTime?     @map("sent_at") @db.Timestamptz(3)
+  canceledAt    DateTime?     @map("canceled_at") @db.Timestamptz(3)
+  hiddenAt      DateTime?     @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  shelter     Shelter @relation(fields: [shelterId], references: [id])
-  animal      Animal? @relation(fields: [animalId], references: [id])
-  quotedReply Reply?  @relation("QuotedReply", fields: [quotedReplyId], references: [id])
-  replies     Reply[] @relation("MessageReplies")
+  shelter     Shelter          @relation(fields: [shelterId], references: [id])
+  quotedReply Reply?           @relation("QuotedReply", fields: [quotedReplyId], references: [id])
+  replies     Reply[]          @relation("MessageReplies")
+  animals     MessageAnimal[]
+  media       MessageMedia[]
+  hashtags    MessageHashtag[]
+  hearts      MessageHeart[]
 
+  @@index([shelterId, status, id]) // 채팅방·발송 목록 커서
   @@index([shelterId, sentAt])
-  @@index([scheduledAt])
+  @@index([status, scheduledAt]) // 예약 발송
   @@map("messages")
 }
 
-/// 후원자 → 보호소 답장
-model Reply {
-  id        String   @id // rpl_
+/// 메시지에 태그한 동물 (여러 마리, sort_order 0이 말하는 동물)
+model MessageAnimal {
+  messageId String @map("message_id")
+  animalId  String @map("animal_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  animal  Animal  @relation(fields: [animalId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, animalId])
+  @@index([animalId])
+  @@map("message_animals")
+}
+
+/// 메시지 사진·영상·음성
+model MessageMedia {
+  messageId String @map("message_id")
+  mediaId   String @map("media_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  media   Media   @relation(fields: [mediaId], references: [id])
+
+  @@id([messageId, mediaId])
+  @@index([mediaId])
+  @@map("message_media")
+}
+
+model MessageHashtag {
+  messageId String @map("message_id")
+  hashtagId String @map("hashtag_id")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  hashtag Hashtag @relation(fields: [hashtagId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, hashtagId])
+  @@index([hashtagId])
+  @@map("message_hashtags")
+}
+
+/// 메시지 하트 (PUT/DELETE, 멱등)
+model MessageHeart {
   messageId String   @map("message_id")
   userId    String   @map("user_id")
-  text      String
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  message        Message   @relation("MessageReplies", fields: [messageId], references: [id])
-  user           User      @relation(fields: [userId], references: [id])
-  quotedMessages Message[] @relation("QuotedReply")
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([messageId])
+  @@id([messageId, userId])
+  @@index([userId])
+  @@map("message_hearts")
+}
+
+/// 후원자별 채팅방 마지막 읽음 (안 읽은 수·읽음 수 계산)
+model ChannelReadState {
+  userId            String   @map("user_id")
+  shelterId         String   @map("shelter_id")
+  lastReadMessageId String?  @map("last_read_message_id")
+  lastReadAt        DateTime @map("last_read_at") @db.Timestamptz(3)
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+
+  @@id([userId, shelterId])
+  @@index([shelterId, lastReadAt])
+  @@map("channel_read_states")
+}
+
+/// 후원자 → 보호소 답장 (보호소에게만 보임). 한도: 메시지당 기본 5회·100자, D+100마다 +1회·+10자
+model Reply {
+  id                String    @id // rpl_
+  messageId         String    @map("message_id")
+  shelterId         String    @map("shelter_id") // 답장 피드 조회용 (message.shelter_id 복사)
+  userId            String    @map("user_id")
+  text              String?
+  emoticonId        String?   @map("emoticon_id") // FK 없음 (이모티콘 기능 연결 전)
+  hiddenByShelterAt DateTime? @map("hidden_by_shelter_at") @db.Timestamptz(3) // 보호소가 숨김
+  hiddenAt          DateTime? @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  message        Message      @relation("MessageReplies", fields: [messageId], references: [id])
+  shelter        Shelter      @relation(fields: [shelterId], references: [id])
+  user           User         @relation(fields: [userId], references: [id])
+  quotedMessages Message[]    @relation("QuotedReply")
+  media          ReplyMedia[]
+
+  @@index([messageId, userId]) // 메시지당 답장 한도
+  @@index([shelterId, id]) // 답장 피드 커서
   @@index([userId, createdAt])
   @@map("replies")
 }
 
-/// 보호소 채널별 후원자 닉네임
+/// 답장 사진
+model ReplyMedia {
+  replyId   String @map("reply_id")
+  mediaId   String @map("media_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  reply Reply @relation(fields: [replyId], references: [id], onDelete: Cascade)
+  media Media @relation(fields: [mediaId], references: [id])
+
+  @@id([replyId, mediaId])
+  @@index([mediaId])
+  @@map("reply_media")
+}
+
+/// 보호소 채널별 후원자 닉네임 (채널 안에서 중복 불가, 30일 1회 변경). null이면 기본 닉네임 사용
 model ChannelNickname {
   userId    String   @map("user_id")
   shelterId String   @map("shelter_id")
-  nickname  String
+  nickname  String?
+  changedAt DateTime @default(now()) @map("changed_at") @db.Timestamptz(3)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -1246,6 +1382,174 @@ model Live {
 
   @@index([shelterId, status])
   @@map("lives")
+}
+
+// ─────────────────────────────────────────────
+// 차단·신고·제재
+// ─────────────────────────────────────────────
+
+enum ReportTargetType {
+  MESSAGE
+  REPLY
+  POST // 보호소 게시물
+  COMMUNITY_POST
+  COMMENT
+  ANIMAL
+  LIVE
+  LIVE_CHAT // 저장하지 않는 라이브 채팅 → target_preview 스냅샷
+  USER
+}
+
+enum ReportReason {
+  ABUSE
+  SPAM
+  SEXUAL
+  PRIVACY // 개인정보 노출
+  FAKE_ADOPTION // 허위 입양·분양
+  ANIMAL_ABUSE // 학대 의심
+  MONEY_REQUEST // 금전 요구
+  MISINFORMATION // 허위 정보
+  ETC
+}
+
+enum ReportStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+enum ReportContentAction {
+  NONE
+  HIDE
+  RESTORE // 자동 숨김 해제
+}
+
+/// 제재 단계: 경고 → 기간 정지 → 영구 정지
+enum SanctionType {
+  WARN
+  SUSPEND
+  BAN
+}
+
+/// 정지 시 막을 기능
+enum SanctionRestriction {
+  COMMUNITY
+  REPLY
+  ADOPTION_APPLY
+  LIVE_CHAT
+}
+
+enum AppealStatus {
+  PENDING
+  ACCEPTED // 제재 해제
+  REJECTED
+}
+
+/// 사용자 차단 (서로의 글·댓글·라이브 채팅 숨김, 팔로우 해제)
+model UserBlock {
+  blockerId String   @map("blocker_id")
+  blockedId String   @map("blocked_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  blocker User @relation("BlocksGiven", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("BlocksReceived", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+  @@map("user_blocks")
+}
+
+/// 보호소의 후원자 차단 (답장·댓글·라이브 채팅 불가, 후원은 유지)
+model ShelterBlock {
+  shelterId String   @map("shelter_id")
+  userId    String   @map("user_id")
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([shelterId, userId])
+  @@index([userId])
+  @@map("shelter_blocks")
+}
+
+/// 신고 건 (같은 대상 신고를 한 건으로 묶음). report_count 5 이상이면 자동 숨김 후 운영자 검토
+model Report {
+  id             String               @id // rpt_
+  targetType     ReportTargetType     @map("target_type")
+  targetId       String               @map("target_id")
+  targetUserId   String?              @map("target_user_id") // 대상 작성자 (제재 대상)
+  targetPreview  String?              @map("target_preview") // 신고 시점 내용 스냅샷
+  reason         ReportReason // 가장 최근 신고 사유
+  reportCount    Int                  @default(0) @map("report_count")
+  status         ReportStatus         @default(OPEN)
+  autoHiddenAt   DateTime?            @map("auto_hidden_at") @db.Timestamptz(3)
+  contentAction  ReportContentAction? @map("content_action")
+  memo           String? // 운영자 메모
+  notifyReporter Boolean              @default(true) @map("notify_reporter")
+  resolverUserId String?              @map("resolver_user_id")
+  resolvedAt     DateTime?            @map("resolved_at") @db.Timestamptz(3)
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  targetUser User?         @relation("ReportTargetUser", fields: [targetUserId], references: [id], onDelete: SetNull)
+  resolver   User?         @relation("ReportResolver", fields: [resolverUserId], references: [id], onDelete: SetNull)
+  entries    ReportEntry[]
+  sanctions  Sanction[]
+
+  @@unique([targetType, targetId]) // 처리 후 다시 신고되면 같은 건을 다시 연다
+  @@index([status, id])
+  @@index([targetUserId])
+  @@map("reports")
+}
+
+/// 개별 신고 (같은 사람이 같은 대상을 두 번 신고 불가 → ALREADY_REPORTED)
+model ReportEntry {
+  id             String       @id // rpe_
+  reportId       String       @map("report_id")
+  reporterUserId String       @map("reporter_user_id")
+  reason         ReportReason
+  detail         String?
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  report   Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  reporter User   @relation("ReportEntryReporter", fields: [reporterUserId], references: [id])
+
+  @@unique([reportId, reporterUserId])
+  @@index([reporterUserId])
+  @@map("report_entries")
+}
+
+/// 사용자 제재. users.status·suspended_until은 현재 상태 캐시, 기능 제한은 진행 중 제재의 restrictions로 판단
+model Sanction {
+  id               String                @id // snc_
+  userId           String                @map("user_id")
+  type             SanctionType
+  restrictions     SanctionRestriction[] // 비어 있으면 전체 제한 (SUSPEND·BAN)
+  reason           String
+  reportId         String?               @map("report_id")
+  startsAt         DateTime              @default(now()) @map("starts_at") @db.Timestamptz(3)
+  endsAt           DateTime?             @map("ends_at") @db.Timestamptz(3) // null이면 영구 (WARN은 기간 없음)
+  issuedByUserId   String?               @map("issued_by_user_id")
+  liftedAt         DateTime?             @map("lifted_at") @db.Timestamptz(3) // 조기 해제
+  liftedByUserId   String?               @map("lifted_by_user_id")
+  appealText       String?               @map("appeal_text") // 이의 신청 (제재당 1회)
+  appealedAt       DateTime?             @map("appealed_at") @db.Timestamptz(3)
+  appealStatus     AppealStatus?         @map("appeal_status")
+  appealResponse   String?               @map("appeal_response")
+  appealResolvedAt DateTime?             @map("appeal_resolved_at") @db.Timestamptz(3)
+  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user     User    @relation("SanctionTarget", fields: [userId], references: [id])
+  report   Report? @relation(fields: [reportId], references: [id], onDelete: SetNull)
+  issuedBy User?   @relation("SanctionIssuer", fields: [issuedByUserId], references: [id], onDelete: SetNull)
+  liftedBy User?   @relation("SanctionLifter", fields: [liftedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([appealStatus])
+  @@map("sanctions")
 }
 
 // ─────────────────────────────────────────────
