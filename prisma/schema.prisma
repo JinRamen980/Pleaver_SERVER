@@ -226,6 +226,8 @@ model User {
   sanctionsLifted                  Sanction[]                       @relation("SanctionLifter")
   postLikes                        PostLike[]
   commentLikes                     CommentLike[]
+  inquiries                        Inquiry[]                        @relation("InquiryAuthor")
+  inquiriesAnswered                Inquiry[]                        @relation("InquiryAnswerer")
   animalStatusChanges              AnimalStatusHistory[]            @relation("AnimalStatusChanger")
   animalFavorites                  AnimalFavorite[]
   animalAlerts                     AnimalAlert[]
@@ -1558,6 +1560,38 @@ model Sanction {
   @@index([userId, createdAt])
   @@index([appealStatus])
   @@map("sanctions")
+}
+
+// ─────────────────────────────────────────────
+// 고객센터
+// ─────────────────────────────────────────────
+
+enum InquiryStatus {
+  OPEN // 답변 대기
+  ANSWERED // 답변 완료
+  CLOSED
+}
+
+/// 1:1 문의 (POST /inquiries, GET /inquiries/me)
+model Inquiry {
+  id               String        @id // inq_
+  userId           String        @map("user_id")
+  category         String // 문의 유형 (결제·계정·보호소·기타 등)
+  title            String
+  body             String
+  status           InquiryStatus @default(OPEN)
+  answer           String?
+  answeredByUserId String?       @map("answered_by_user_id")
+  answeredAt       DateTime?     @map("answered_at") @db.Timestamptz(3)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User  @relation("InquiryAuthor", fields: [userId], references: [id])
+  answeredBy User? @relation("InquiryAnswerer", fields: [answeredByUserId], references: [id], onDelete: SetNull)
+
+  @@index([userId, id])
+  @@index([status, id])
+  @@map("inquiries")
 }
 
 // ─────────────────────────────────────────────
