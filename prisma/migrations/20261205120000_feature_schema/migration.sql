@@ -1,7 +1,7 @@
 -- 1·2·3차 기능 스키마 (이슈 #5). `prisma migrate diff --from-schema <develop 스키마> --to-schema prisma/schema.prisma --script`로 생성.
 -- 직접 고친 부분: enum 교체(AlterEnum) 블록에서 이 마이그레이션이 뒤에서 새로 만드는 테이블·컬럼
 --   (shelter_applications.operation_type, settlement_logs, animal_alerts, animal_status_histories, adoptions.status_before_adoption)을
---   바꾸려던 ALTER 6줄을 지웠다. 해당 컬럼은 아래 CREATE/ADD에서 새 enum 타입으로 만들어진다.
+--   바꾸려던 ALTER 7줄을 지웠다. 해당 컬럼은 아래 CREATE/ADD에서 새 enum 타입으로 만들어진다.
 -- 전제: 출시 전이라 기존 테이블이 비어 있다. 데이터가 있으면 enum 값 변경·NOT NULL 컬럼 추가가 실패한다.
 -- 검증: 빈 DB에 init + 이 마이그레이션 적용(migrate deploy) 후 schema.prisma와 diff 결과 없음.
 
