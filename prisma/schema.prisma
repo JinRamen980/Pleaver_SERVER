@@ -320,7 +320,10 @@ model AuthToken {
 /// 사용자 단위 알림 설정 (행이 없으면 기본값 true). 마케팅 수신은 users.marketing_agreed_at
 model NotificationSetting {
   userId             String   @id @map("user_id")
+  pushEnabled        Boolean  @default(true) @map("push_enabled") // 전체 푸시 on/off
   newFollower        Boolean  @default(true) @map("new_follower")
+  adoptionStatus     Boolean  @default(true) @map("adoption_status") // 내 입양 신청 상태 변경
+  favoriteAnimal     Boolean  @default(true) @map("favorite_animal") // 찜한 동물 소식
   nearbyUrgentAnimal Boolean  @default(true) @map("nearby_urgent_animal")
   updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
