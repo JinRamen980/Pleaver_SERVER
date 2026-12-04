@@ -1171,6 +1171,9 @@ CREATE INDEX "payments_status_paid_at_idx" ON "payments"("status", "paid_at");
 CREATE INDEX "payments_settlement_id_idx" ON "payments"("settlement_id");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "payments_sponsorship_id_period_start_attempt_key" ON "payments"("sponsorship_id", "period_start", "attempt");
+
+-- CreateIndex
 CREATE INDEX "payment_webhook_events_pg_payment_id_idx" ON "payment_webhook_events"("pg_payment_id");
 
 -- CreateIndex

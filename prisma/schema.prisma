@@ -685,6 +685,7 @@ model Payment {
   sponsorship Sponsorship? @relation(fields: [sponsorshipId], references: [id], onDelete: SetNull)
   settlement  Settlement?  @relation(fields: [settlementId], references: [id], onDelete: SetNull)
 
+  @@unique([sponsorshipId, periodStart, attempt]) // 같은 주기·회차 이중 결제 방지 (정기 결제는 period_start를 항상 채운다)
   @@index([userId, id])
   @@index([sponsorshipId, id])
   @@index([shelterId, paidAt]) // 월 정산·후원금 추이
