@@ -586,7 +586,8 @@ model SponsorshipProduct {
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  sponsorships Sponsorship[]
+  sponsorships        Sponsorship[] @relation("SponsorshipProduct")
+  pendingSponsorships Sponsorship[] @relation("SponsorshipPendingProduct")
 
   @@map("sponsorship_products")
 }
@@ -637,11 +638,12 @@ model Sponsorship {
   createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user       User               @relation(fields: [userId], references: [id])
-  shelter    Shelter            @relation(fields: [shelterId], references: [id])
-  product    SponsorshipProduct @relation(fields: [productId], references: [id])
-  billingKey BillingKey?        @relation(fields: [billingKeyId], references: [id], onDelete: SetNull)
-  payments   Payment[]
+  user           User                @relation(fields: [userId], references: [id])
+  shelter        Shelter             @relation(fields: [shelterId], references: [id])
+  product        SponsorshipProduct  @relation("SponsorshipProduct", fields: [productId], references: [id])
+  pendingProduct SponsorshipProduct? @relation("SponsorshipPendingProduct", fields: [pendingProductId], references: [id], onDelete: SetNull)
+  billingKey     BillingKey?         @relation(fields: [billingKeyId], references: [id], onDelete: SetNull)
+  payments       Payment[]
 
   @@unique([userId, shelterId])
   @@index([shelterId, status, startedAt]) // 멤버 목록·통계

@@ -1517,6 +1517,9 @@ ALTER TABLE "billing_keys" ADD CONSTRAINT "billing_keys_user_id_fkey" FOREIGN KE
 ALTER TABLE "sponsorships" ADD CONSTRAINT "sponsorships_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "sponsorship_products"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "sponsorships" ADD CONSTRAINT "sponsorships_pending_product_id_fkey" FOREIGN KEY ("pending_product_id") REFERENCES "sponsorship_products"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "sponsorships" ADD CONSTRAINT "sponsorships_billing_key_id_fkey" FOREIGN KEY ("billing_key_id") REFERENCES "billing_keys"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
