@@ -165,7 +165,9 @@ enum DevicePlatform {
 }
 
 /// 사용자 (후원자·보호소 운영자·운영자).
-/// 가입 정보 입력(onboarded_at) 전에는 nickname이 비어 있다. 탈퇴는 30일 유예 후 deleted_at 소프트 삭제
+/// 가입 정보 입력(onboarded_at) 전에는 nickname이 비어 있다. 탈퇴는 30일 유예 후 deleted_at 소프트 삭제.
+/// 유예 중 로그인하면 탈퇴가 취소된다. 유예가 끝나면 최종 삭제 배치가 deleted_at을 찍고 auth_providers·세션·기기를 지우고
+/// nickname·프로필·생일 등을 비워(익명화) 같은 소셜 계정·닉네임으로 다시 가입할 수 있게 한다. 결제 기록 보관을 위해 행은 남긴다
 model User {
   id                     String     @id // usr_
   nickname               String?    @unique // 2~12자, 전체 중복 불가
