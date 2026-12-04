@@ -806,17 +806,18 @@ model SettlementLog {
   @@map("settlement_logs")
 }
 
-/// Idempotency-Key 헤더 처리 결과 (정산 지급·일괄 지급 등). 같은 키로 다시 오면 저장한 응답을 돌려준다
+/// Idempotency-Key 헤더 처리 결과 (정산 지급·일괄 지급 등). 같은 사용자가 같은 키로 다시 오면 저장한 응답을 돌려준다.
+/// 키는 요청한 사용자 단위로 나뉜다 (인증된 요청에서만 받는다). status_code가 null이면 처리 중이라 동시 요청은 409
 model IdempotencyKey {
   scope        String // 예: settlement-payout, settlement-batch-payout
   key          String
-  userId       String?  @map("user_id")
+  userId       String   @map("user_id") // 요청한 사용자 (@CurrentUser)
   requestHash  String   @map("request_hash") // 같은 키에 다른 요청이면 거부
   statusCode   Int?     @map("status_code")
   responseBody Json?    @map("response_body")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  @@id([scope, key])
+  @@id([scope, userId, key])
   @@index([createdAt]) // 오래된 키 정리
   @@map("idempotency_keys")
 }

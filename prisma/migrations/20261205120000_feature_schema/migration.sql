@@ -710,13 +710,13 @@ CREATE TABLE "settlement_logs" (
 CREATE TABLE "idempotency_keys" (
     "scope" TEXT NOT NULL,
     "key" TEXT NOT NULL,
-    "user_id" TEXT,
+    "user_id" TEXT NOT NULL,
     "request_hash" TEXT NOT NULL,
     "status_code" INTEGER,
     "response_body" JSONB,
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT "idempotency_keys_pkey" PRIMARY KEY ("scope","key")
+    CONSTRAINT "idempotency_keys_pkey" PRIMARY KEY ("scope","user_id","key")
 );
 
 -- CreateTable
