@@ -2,14 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { PrismaService } from '../../infra/prisma/prisma.service.js';
 import { REDIS_CLIENT } from '../../infra/redis/redis.module.js';
-
-export type DependencyStatus = 'up' | 'down';
-
-export interface ReadinessResult {
-  ok: boolean;
-  database: DependencyStatus;
-  redis: DependencyStatus;
-}
+import type { DependencyStatus, ReadinessResponseDto } from './dto/readiness-response.dto.js';
 
 @Injectable()
 export class HealthService {
@@ -18,7 +11,7 @@ export class HealthService {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
-  async checkReadiness(): Promise<ReadinessResult> {
+  async checkReadiness(): Promise<ReadinessResponseDto> {
     const [database, redis] = await Promise.all([
       this.check(() => this.prisma.$queryRaw`SELECT 1`),
       this.check(() => this.redis.ping()),
