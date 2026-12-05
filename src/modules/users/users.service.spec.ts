@@ -96,6 +96,20 @@ describe('UsersService', () => {
       expect((await service.getAuthState('usr_1', NOW))?.suspended).toBe(false);
     });
 
+    it('sessionId를 넘기면 같은 조회로 세션이 살아 있는지 확인한다', async () => {
+      repo.findAuthState.mockResolvedValue(authState({ authSessions: [{ id: 'ses_1' }] }));
+      expect(await service.getAuthState('usr_1', NOW, 'ses_1')).toMatchObject({
+        sessionActive: true,
+      });
+      expect(repo.findAuthState).toHaveBeenCalledWith('usr_1', 'ses_1');
+
+      // 폐기된(또는 없는) 세션은 조회 결과가 비어 있다
+      repo.findAuthState.mockResolvedValue(authState({ authSessions: [] }));
+      expect(await service.getAuthState('usr_1', NOW, 'ses_1')).toMatchObject({
+        sessionActive: false,
+      });
+    });
+
     it('탈퇴 요청한 계정은 active가 아니고 withdrawalPending', async () => {
       repo.findAuthState.mockResolvedValue(authState({ withdrawalRequestedAt: NOW }));
       const state = await service.getAuthState('usr_1', NOW);

@@ -83,10 +83,18 @@ export class AuthRepository {
     return this.prisma.authProvider.findMany({ where: { userId }, select: PROVIDER_SELECT });
   }
 
-  /** 같은 이메일을 쓰는 다른 사용자의 로그인 수단 */
+  /**
+   * 같은 이메일을 쓰는 다른 사용자의 로그인 수단. 인증된 이메일만 찾는다
+   * (이메일 수단은 인증 완료, 소셜 수단은 수단이 인증한 이메일일 때 emailVerifiedAt이 있다).
+   * 인증하지 않은 이메일로 남의 가입을 막지 못하게 하기 위해서다.
+   */
   findProviderByEmail(email: string, excludeUserId?: string): Promise<AuthProviderRecord | null> {
     return this.prisma.authProvider.findFirst({
-      where: { email, ...(excludeUserId && { userId: { not: excludeUserId } }) },
+      where: {
+        email,
+        emailVerifiedAt: { not: null },
+        ...(excludeUserId && { userId: { not: excludeUserId } }),
+      },
       select: PROVIDER_SELECT,
     });
   }
@@ -100,10 +108,6 @@ export class AuthRepository {
 
   async createProvider(userId: string, provider: NewAuthProvider): Promise<void> {
     await this.prisma.authProvider.create({ data: { ...provider, userId } });
-  }
-
-  async updatePasswordHash(providerId: string, passwordHash: string): Promise<void> {
-    await this.prisma.authProvider.update({ where: { id: providerId }, data: { passwordHash } });
   }
 
   async touchProvider(providerId: string, at: Date): Promise<void> {

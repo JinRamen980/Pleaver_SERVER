@@ -3,10 +3,12 @@ export type OAuthProviderName = (typeof OAUTH_PROVIDERS)[number];
 
 /**
  * 클라이언트가 보내는 소셜 로그인 정보. 수단마다 쓰는 값이 다르다.
- * - google: code + redirectUri (웹) 또는 idToken
- * - kakao: code + redirectUri (웹) 또는 idToken
- * - naver: code + state (웹) 또는 accessToken
- * - apple: idToken
+ * - google: code + redirectUri (웹) 또는 idToken + nonce (앱)
+ * - kakao: code + redirectUri (웹) 또는 idToken + nonce (앱)
+ * - naver: code + state (웹) 또는 accessToken (앱)
+ * - apple: idToken + nonce
+ *
+ * nonce는 POST /auth/oauth/nonce로 발급받은 원문이다. 수단에는 그 SHA-256 hex(hashedNonce)를 넘긴다.
  */
 export interface OAuthCredentials {
   idToken?: string;

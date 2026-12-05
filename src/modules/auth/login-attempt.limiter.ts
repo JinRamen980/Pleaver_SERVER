@@ -32,8 +32,9 @@ export class LoginAttemptLimiter {
     return true;
   }
 
+  /** 실패 횟수와 잠금을 함께 지운다 (로그인 성공 · 비밀번호 재설정) */
   async reset(email: string): Promise<void> {
-    await this.redis.del(this.failKey(email));
+    await this.redis.del(this.failKey(email), this.lockKey(email));
   }
 
   private failKey(email: string): string {

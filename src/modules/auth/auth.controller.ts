@@ -15,7 +15,11 @@ import {
   PasswordResetRequestDto,
   VerifyEmailDto,
 } from './dto/email-auth.dto.js';
-import { OAuthCredentialsDto, OAuthProviderParamDto } from './dto/oauth-login.dto.js';
+import {
+  OAuthCredentialsDto,
+  OAuthNonceResponseDto,
+  OAuthProviderParamDto,
+} from './dto/oauth-login.dto.js';
 import { LoginResponseDto, RefreshTokenDto, TokenResponseDto } from './dto/token.dto.js';
 
 @ApiTags('인증')
@@ -23,7 +27,21 @@ import { LoginResponseDto, RefreshTokenDto, TokenResponseDto } from './dto/token
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  /** 소셜 로그인 (처음이면 가입, isNewUser: true면 가입 정보 입력으로) */
+  /**
+   * ID Token 로그인용 nonce 발급 (1회용, 10분). 수단의 로그인 요청에는 hashedNonce를 넘기고,
+   * POST /auth/oauth/{provider}에는 idToken과 nonce 원문을 보낸다.
+   * (oauth/:provider보다 먼저 선언해야 경로가 겹치지 않는다)
+   */
+  @Post('oauth/nonce')
+  @HttpCode(HttpStatus.OK)
+  issueOAuthNonce(): Promise<OAuthNonceResponseDto> {
+    return this.authService.issueOAuthNonce();
+  }
+
+  /**
+   * 소셜 로그인 (처음이면 가입, isNewUser: true면 가입 정보 입력으로).
+   * idToken으로 로그인하면 POST /auth/oauth/nonce로 받은 nonce가 필요하다
+   */
   @Post('oauth/:provider')
   @HttpCode(HttpStatus.OK)
   @ApiErrorResponse(
@@ -86,7 +104,11 @@ export class AuthController {
     return this.authService.resetPassword(dto);
   }
 
-  /** 토큰 재발급 (Refresh Token Rotation) */
+  /**
+   * 토큰 재발급 (Refresh Token Rotation). 이미 쓴 토큰이 교체 후 10초 안에 다시 오면(여러 탭 · 재시도)
+   * 세션을 유지한 채 401 INVALID_REFRESH_TOKEN, 그 뒤에 오면 탈취로 보고 모든 세션을 폐기하고
+   * 401 REFRESH_TOKEN_REUSED. 웹은 재발급을 탭 간 한 번만 실행(Web Locks)하는 것을 권장한다
+   */
   @Post('token/refresh')
   @HttpCode(HttpStatus.OK)
   @ApiErrorResponse(

@@ -39,8 +39,9 @@ export class NaverOAuthVerifier implements OAuthVerifier {
       throw new AppException(ErrorCode.INVALID_PROVIDER_TOKEN);
     }
     const email = profile.response?.email ? normalizeEmail(profile.response.email) : null;
-    // 네이버 계정 이메일은 네이버가 확인한 연락처 이메일이다
-    return { providerUserId: id, email, emailVerified: email !== null };
+    // 네이버 회원 프로필 조회 API(https://developers.naver.com/docs/login/profile/profile.md)는
+    // 이메일 인증 여부 필드를 주지 않고, 인증을 보장한다는 문서도 없어 미인증으로 본다
+    return { providerUserId: id, email, emailVerified: false };
   }
 
   private async exchangeCode(code: string, state: string | undefined): Promise<string> {

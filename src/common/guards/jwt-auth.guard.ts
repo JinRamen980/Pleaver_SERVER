@@ -10,7 +10,8 @@ import type { AccessTokenPayload } from '../types/auth-user.js';
 
 /**
  * `Authorization: Bearer {accessToken}`을 검증하고 request.user를 채운다.
- * 요청마다 사용자를 조회해 탈퇴·정지·역할 변경을 바로 반영하고,
+ * 요청마다 사용자와 토큰의 세션(sid)을 함께 조회해 탈퇴·정지·역할 변경·세션 폐기(로그아웃 ·
+ * 재사용 탐지 · 비밀번호 재설정 · 탈퇴)를 Access Token 만료를 기다리지 않고 바로 반영하고,
  * 가입 정보 입력 전이면 @AllowWithoutOnboarding()이 없는 API를 403 ONBOARDING_REQUIRED로 막는다.
  */
 @Injectable()
@@ -34,8 +35,9 @@ export class JwtAuthGuard implements CanActivate {
       throw new AppException(ErrorCode.UNAUTHORIZED);
     }
 
-    const state = await this.usersService.getAuthState(payload.sub);
-    if (!state?.active) throw new AppException(ErrorCode.UNAUTHORIZED);
+    if (!payload.sid) throw new AppException(ErrorCode.UNAUTHORIZED);
+    const state = await this.usersService.getAuthState(payload.sub, new Date(), payload.sid);
+    if (!state?.active || !state.sessionActive) throw new AppException(ErrorCode.UNAUTHORIZED);
     if (state.suspended) throw new AppException(ErrorCode.ACCOUNT_SUSPENDED);
 
     request.user = { id: state.id, role: state.role, sessionId: payload.sid };

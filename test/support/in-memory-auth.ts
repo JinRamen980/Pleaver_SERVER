@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import { Prisma } from '../../src/generated/prisma/client.js';
+import { hashNonce } from '../../src/infra/oauth/oauth-nonce.store.js';
 import type {
   AuthProviderRecord,
   NewAuthProvider,
@@ -66,7 +68,9 @@ export const createAuthRepositoryFake = (store: InMemoryStore) => ({
     Promise.resolve(store.providers.filter((p) => p.userId === userId)),
   findProviderByEmail: (email: string, excludeUserId?: string) =>
     Promise.resolve(
-      store.providers.find((p) => p.email === email && p.userId !== excludeUserId) ?? null,
+      store.providers.find(
+        (p) => p.email === email && p.emailVerifiedAt && p.userId !== excludeUserId,
+      ) ?? null,
     ),
   createUserWithProvider: (userId: string, provider: NewAuthProvider) => {
     store.users.set(userId, {
@@ -87,10 +91,6 @@ export const createAuthRepositoryFake = (store: InMemoryStore) => ({
   },
   createProvider: (userId: string, provider: NewAuthProvider) =>
     createProvider(store, userId, provider),
-  updatePasswordHash: (providerId: string, passwordHash: string) => {
-    store.providers.find((p) => p.id === providerId)!.passwordHash = passwordHash;
-    return Promise.resolve();
-  },
   touchProvider: () => Promise.resolve(),
   deleteProvider: (providerId: string) => {
     store.providers = store.providers.filter((p) => p.id !== providerId);
@@ -163,7 +163,14 @@ export const createAuthRepositoryFake = (store: InMemoryStore) => ({
 });
 
 export const createUsersRepositoryFake = (store: InMemoryStore) => ({
-  findAuthState: (id: string) => Promise.resolve(store.users.get(id) ?? null),
+  findAuthState: (id: string, sessionId?: string) => {
+    const user = store.users.get(id);
+    if (!user) return Promise.resolve(null);
+    if (!sessionId) return Promise.resolve(user);
+    const session = store.sessions.get(sessionId);
+    const active = session && session.userId === id && !session.revokedAt;
+    return Promise.resolve({ ...user, authSessions: active ? [{ id: sessionId }] : [] });
+  },
   findProfile: (id: string) => {
     const user = store.users.get(id);
     if (!user || user.deletedAt) return Promise.resolve(null);
@@ -197,6 +204,7 @@ export const createUsersRepositoryFake = (store: InMemoryStore) => ({
   },
   requestWithdrawal: (id: string, requestedAt: Date) => {
     store.users.get(id)!.withdrawalRequestedAt = requestedAt;
+    revokeAll(store, id, requestedAt);
     return Promise.resolve();
   },
   cancelWithdrawal: (id: string) => {
@@ -255,5 +263,20 @@ export class InMemoryLoginAttemptLimiter {
   reset(email: string) {
     this.failures.delete(email);
     return Promise.resolve();
+  }
+}
+
+/** 소셜 로그인 nonce (Redis 대신 메모리, 만료는 다루지 않는다) */
+export class InMemoryOAuthNonceStore {
+  private nonces = new Set<string>();
+
+  issue() {
+    const nonce = randomBytes(32).toString('base64url');
+    this.nonces.add(nonce);
+    return Promise.resolve({ nonce, hashedNonce: hashNonce(nonce), expiresIn: 600 });
+  }
+
+  consume(nonce: string) {
+    return Promise.resolve(this.nonces.delete(nonce));
   }
 }

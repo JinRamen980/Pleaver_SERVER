@@ -14,6 +14,7 @@ import { AuthMailService } from './auth-mail.service.js';
 import {
   EMAIL_VERIFICATION_TTL_HOURS,
   PASSWORD_RESET_TTL_MINUTES,
+  REFRESH_REUSE_GRACE_SECONDS,
   TOKEN_PREFIX,
 } from './auth.constants.js';
 import { type AuthProviderRecord, AuthRepository } from './auth.repository.js';
@@ -23,6 +24,7 @@ import type {
   EmailSignupResponseDto,
   PasswordResetDto,
 } from './dto/email-auth.dto.js';
+import type { OAuthNonceResponseDto } from './dto/oauth-login.dto.js';
 import type { LoginResponseDto, TokenResponseDto } from './dto/token.dto.js';
 import { LoginAttemptLimiter } from './login-attempt.limiter.js';
 import { PasswordHasher } from './password-hasher.js';
@@ -48,6 +50,11 @@ export class AuthService {
     private readonly devicesService: DevicesService,
   ) {}
 
+  /** ID Token 로그인용 1회용 nonce 발급 (10분) */
+  issueOAuthNonce(): Promise<OAuthNonceResponseDto> {
+    return this.oauthService.issueNonce();
+  }
+
   /** 소셜 로그인. 처음 보는 계정이면 가입시키고, 같은 이메일이 다른 수단으로 가입돼 있으면 409 */
   async loginWithOAuth(
     providerName: OAuthProviderName,
@@ -63,7 +70,12 @@ export class AuthService {
       return this.login(linked.userId, now);
     }
 
-    if (profile.email && (await this.authRepository.findProviderByEmail(profile.email))) {
+    // 수단이 인증하지 않은 이메일은 남의 이메일일 수 있어 중복 판단에 쓰지 않는다
+    if (
+      profile.emailVerified &&
+      profile.email &&
+      (await this.authRepository.findProviderByEmail(profile.email))
+    ) {
       throw new AppException(ErrorCode.EMAIL_LINKED_OTHER_PROVIDER);
     }
 
@@ -74,6 +86,7 @@ export class AuthService {
         provider,
         providerUserId: profile.providerUserId,
         email: profile.email,
+        emailVerifiedAt: profile.emailVerified ? now : null,
       });
     } catch (error) {
       // 같은 계정으로 동시에 처음 로그인한 경우
@@ -84,8 +97,10 @@ export class AuthService {
   }
 
   /**
-   * 이메일 회원가입: 인증 메일 발송 (링크 24시간). 인증 전 가입을 다시 하면 비밀번호를 바꾸고
-   * 메일을 다시 보낸다 (이전 링크는 무효).
+   * 이메일 회원가입: 인증 메일 발송 (링크 24시간). 인증 전 가입을 다시 하면 메일만 다시 보낸다
+   * (이전 링크는 무효). 이메일 소유를 증명하기 전에 받은 비밀번호로 기존 비밀번호를 바꾸면
+   * 남이 바꿔 둔 비밀번호가 피해자의 인증으로 확정되므로 비밀번호는 그대로 둔다.
+   * 비밀번호를 잊었으면 비밀번호 재설정(메일 소유 확인)을 쓴다.
    */
   async signupWithEmail(dto: EmailSignupDto, now = new Date()): Promise<EmailSignupResponseDto> {
     if (!isStrongPassword(dto.password)) throw new AppException(ErrorCode.WEAK_PASSWORD);
@@ -98,10 +113,6 @@ export class AuthService {
         throw new AppException(ErrorCode.EMAIL_ALREADY_EXISTS);
       }
       userId = existing.userId;
-      await this.authRepository.updatePasswordHash(
-        existing.id,
-        await this.passwordHasher.hash(dto.password),
-      );
     } else {
       if (await this.authRepository.findProviderByEmail(email)) {
         throw new AppException(ErrorCode.EMAIL_LINKED_OTHER_PROVIDER);
@@ -209,6 +220,8 @@ export class AuthService {
 
   /**
    * 토큰 재발급 (Rotation). 이미 쓴 토큰이 다시 오면 탈취로 보고 계정의 모든 세션을 폐기한다.
+   * 단, 교체된 지 REFRESH_REUSE_GRACE_SECONDS 안이면 여러 탭의 동시 재발급 · 네트워크 재시도로 보고
+   * 폐기 없이 INVALID_REFRESH_TOKEN만 돌려준다 (클라이언트는 공유 저장소의 새 토큰을 다시 읽는다).
    */
   async refresh(rawToken: string, now = new Date()): Promise<TokenResponseDto> {
     const token = await this.authRepository.findRefreshToken(hashToken(rawToken));
@@ -216,6 +229,9 @@ export class AuthService {
 
     const { userId, revokedAt } = token.session;
     if (token.usedAt) {
+      if (this.isWithinReuseGrace(token.usedAt, now)) {
+        throw new AppException(ErrorCode.INVALID_REFRESH_TOKEN);
+      }
       await this.revokeAllForReuse(userId, now);
     }
     if (revokedAt || token.expiresAt <= now) {
@@ -237,7 +253,8 @@ export class AuthService {
       next.record,
       now,
     );
-    if (!rotated) await this.revokeAllForReuse(userId, now);
+    // 같은 토큰으로 온 동시 요청에 졌다: 방금 교체됐으므로 유예 안이다
+    if (!rotated) throw new AppException(ErrorCode.INVALID_REFRESH_TOKEN);
 
     return this.tokenService.toResponse(userId, state.role, token.sessionId, next.raw);
   }
@@ -272,6 +289,10 @@ export class AuthService {
 
     const tokens = await this.tokenService.createSession(userId, state.role, now);
     return { ...tokens, isNewUser: !state.onboarded };
+  }
+
+  private isWithinReuseGrace(usedAt: Date, now: Date): boolean {
+    return now.getTime() - usedAt.getTime() <= REFRESH_REUSE_GRACE_SECONDS * 1000;
   }
 
   private async revokeAllForReuse(userId: string, now: Date): Promise<never> {

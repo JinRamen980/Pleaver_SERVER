@@ -34,7 +34,10 @@ const SUMMARY_SELECT = {
   profileImage: { select: { purpose: true, storageKey: true } },
 } satisfies Prisma.UserSelect;
 
-export type UserAuthStateRecord = Prisma.UserGetPayload<{ select: typeof AUTH_STATE_SELECT }>;
+export type UserAuthStateRecord = Prisma.UserGetPayload<{ select: typeof AUTH_STATE_SELECT }> & {
+  /** sessionId를 넘겼을 때만: 폐기되지 않은 그 세션 (없으면 빈 배열) */
+  authSessions?: { id: string }[];
+};
 export type UserProfileRecord = Prisma.UserGetPayload<{ select: typeof PROFILE_SELECT }>;
 export type UserSummaryRecord = Prisma.UserGetPayload<{ select: typeof SUMMARY_SELECT }>;
 
@@ -59,8 +62,18 @@ export interface ProfileUpdateData {
 export class UsersRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  findAuthState(id: string): Promise<UserAuthStateRecord | null> {
-    return this.prisma.user.findUnique({ where: { id }, select: AUTH_STATE_SELECT });
+  /** 사용자 상태. sessionId를 넘기면 그 세션이 살아 있는지도 같은 쿼리로 가져온다 */
+  findAuthState(id: string, sessionId?: string): Promise<UserAuthStateRecord | null> {
+    if (!sessionId) {
+      return this.prisma.user.findUnique({ where: { id }, select: AUTH_STATE_SELECT });
+    }
+    return this.prisma.user.findUnique({
+      where: { id },
+      select: {
+        ...AUTH_STATE_SELECT,
+        authSessions: { where: { id: sessionId, revokedAt: null }, select: { id: true } },
+      },
+    });
   }
 
   findProfile(id: string): Promise<UserProfileRecord | null> {
@@ -119,20 +132,29 @@ export class UsersRepository {
     return users.map((user) => user.id);
   }
 
+  /** 탈퇴 요청: 탈퇴 예약을 기록하고 계정의 모든 세션을 폐기한다 */
   async requestWithdrawal(
     id: string,
     requestedAt: Date,
     scheduledAt: Date,
     reason: string | null,
   ): Promise<void> {
-    await this.prisma.user.update({
-      where: { id },
-      data: {
-        withdrawalRequestedAt: requestedAt,
-        withdrawalScheduledAt: scheduledAt,
-        withdrawalReason: reason,
-      },
-    });
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id },
+        data: {
+          withdrawalRequestedAt: requestedAt,
+          withdrawalScheduledAt: scheduledAt,
+          withdrawalReason: reason,
+        },
+      }),
+      // 모든 기기에서 로그아웃: 유예 중 다시 로그인해 탈퇴를 취소해도 이전 Refresh Token은 살아나지 않는다.
+      // 탈퇴 기록과 원자적으로 처리하려고 auth 모듈 서비스 대신 같은 트랜잭션에서 폐기한다
+      this.prisma.authSession.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: requestedAt },
+      }),
+    ]);
   }
 
   async cancelWithdrawal(id: string): Promise<void> {

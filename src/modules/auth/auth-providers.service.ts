@@ -43,6 +43,7 @@ export class AuthProvidersService {
       provider,
       providerUserId: profile.providerUserId,
       email: profile.email,
+      emailVerifiedAt: profile.emailVerified ? now : null,
     });
   }
 

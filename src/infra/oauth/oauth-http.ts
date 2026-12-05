@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, type JWTPayload, jwtVerify } from 'jose';
 import { AppException } from '../../common/exceptions/app.exception.js';
 import { ErrorCode } from '../../common/exceptions/error-code.js';
+import { hashNonce } from './oauth-nonce.store.js';
 
 const TIMEOUT_MS = 5_000;
 
@@ -43,7 +44,8 @@ export class IdTokenVerifier {
     this.jwks = createRemoteJWKSet(new URL(jwksUrl), { timeoutDuration: TIMEOUT_MS });
   }
 
-  async verify(idToken: string, audience: string[], nonce?: string): Promise<JWTPayload> {
+  /** expectedNonce를 넘기면 nonce 클레임이 그 값과 같아야 한다 (서버 발급 nonce의 해시) */
+  async verify(idToken: string, audience: string[], expectedNonce?: string): Promise<JWTPayload> {
     let payload: JWTPayload;
     try {
       ({ payload } = await jwtVerify(idToken, this.jwks, { issuer: this.issuer, audience }));
@@ -51,7 +53,7 @@ export class IdTokenVerifier {
       throw new AppException(ErrorCode.INVALID_PROVIDER_TOKEN);
     }
     if (!payload.sub) throw new AppException(ErrorCode.INVALID_PROVIDER_TOKEN);
-    if (nonce !== undefined && payload.nonce !== nonce) {
+    if (expectedNonce !== undefined && payload.nonce !== expectedNonce) {
       throw new AppException(ErrorCode.INVALID_PROVIDER_TOKEN);
     }
     return payload;
@@ -66,3 +68,12 @@ export const splitList = (value: string | undefined): string[] =>
     .filter(Boolean);
 
 export const isTrue = (value: unknown): boolean => value === true || value === 'true';
+
+/**
+ * ID Token 직접 검증 경로에서 ID Token에 실려 있어야 할 nonce(서버 발급 nonce 원문의 해시).
+ * 직접 경로는 토큰만 손에 넣으면 재전송할 수 있으므로 nonce를 반드시 요구한다
+ */
+export const expectedNonceOf = (nonce: string | undefined): string => {
+  if (!nonce) throw new AppException(ErrorCode.INVALID_PROVIDER_TOKEN, 'nonce가 필요합니다.');
+  return hashNonce(nonce);
+};

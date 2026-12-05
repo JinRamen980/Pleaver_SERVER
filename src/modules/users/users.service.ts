@@ -38,6 +38,8 @@ export interface UserAuthState {
   suspended: boolean;
   /** 탈퇴 요청 후 유예 기간 중 (다시 로그인하면 취소) */
   withdrawalPending: boolean;
+  /** sessionId를 넘겨 조회했을 때만: 그 세션이 폐기되지 않았는지 */
+  sessionActive?: boolean;
 }
 
 /** 다른 모듈에 보여 줄 사용자 요약 */
@@ -54,10 +56,19 @@ export class UsersService {
     private readonly mediaService: MediaService,
   ) {}
 
-  /** 인증 가드·로그인에서 쓰는 사용자 상태. 없는 사용자면 null */
-  async getAuthState(userId: string, now = new Date()): Promise<UserAuthState | null> {
-    const user = await this.usersRepository.findAuthState(userId);
-    return user ? this.toAuthState(user, now) : null;
+  /**
+   * 인증 가드·로그인에서 쓰는 사용자 상태. 없는 사용자면 null.
+   * sessionId를 넘기면 sessionActive(세션이 폐기되지 않았는지)도 채운다
+   */
+  async getAuthState(
+    userId: string,
+    now = new Date(),
+    sessionId?: string,
+  ): Promise<UserAuthState | null> {
+    const user = await this.usersRepository.findAuthState(userId, sessionId);
+    if (!user) return null;
+    const state = this.toAuthState(user, now);
+    return sessionId ? { ...state, sessionActive: (user.authSessions?.length ?? 0) > 0 } : state;
   }
 
   async isOnboarded(userId: string): Promise<boolean> {
@@ -202,7 +213,8 @@ export class UsersService {
   }
 
   /**
-   * 탈퇴 요청: 30일 유예 후 삭제(삭제 배치는 별도). 유예 중에는 인증 가드가 요청을 막고,
+   * 탈퇴 요청: 30일 유예 후 삭제(삭제 배치는 별도). 모든 세션을 폐기(모든 기기에서 로그아웃)하고,
+   * 유예 중에는 인증 가드가 요청을 막고,
    * 다시 로그인하면 취소된다. 진행 중인 정기 후원 해지 예약은 sponsorships 모듈 몫이다.
    */
   async requestWithdrawal(

@@ -257,7 +257,7 @@ model AuthProvider {
   providerUserId  String           @map("provider_user_id") // 소셜 sub / 이메일
   email           String? // 수단에서 받은 이메일 (화면 표시, EMAIL_LINKED_OTHER_PROVIDER 판단)
   passwordHash    String?          @map("password_hash") // EMAIL만 (argon2/bcrypt)
-  emailVerifiedAt DateTime?        @map("email_verified_at") @db.Timestamptz(3) // EMAIL만, null이면 EMAIL_NOT_VERIFIED
+  emailVerifiedAt DateTime?        @map("email_verified_at") @db.Timestamptz(3) // EMAIL: 인증 완료 시각(null이면 EMAIL_NOT_VERIFIED), 소셜: 수단이 인증한 이메일이면 가입·연결 시각. 인증된 이메일만 EMAIL_LINKED_OTHER_PROVIDER 판단에 쓴다
   lastUsedAt      DateTime?        @map("last_used_at") @db.Timestamptz(3)
   createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)

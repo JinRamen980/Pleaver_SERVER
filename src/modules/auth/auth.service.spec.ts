@@ -54,7 +54,6 @@ describe('AuthService', () => {
     findProvidersOfUser: vi.fn(),
     findProviderByEmail: vi.fn(),
     createUserWithProvider: vi.fn(),
-    updatePasswordHash: vi.fn(),
     touchProvider: vi.fn(),
     findRefreshToken: vi.fn(),
     rotateRefreshToken: vi.fn(),
@@ -136,9 +135,32 @@ describe('AuthService', () => {
 
       expect(repo.createUserWithProvider).toHaveBeenCalledWith(
         expect.stringMatching(/^usr_/),
-        expect.objectContaining({ provider: 'GOOGLE', providerUserId: 'g1' }),
+        expect.objectContaining({
+          provider: 'GOOGLE',
+          providerUserId: 'g1',
+          email: 'fan@gmail.com',
+          emailVerifiedAt: NOW,
+        }),
       );
       expect(result.isNewUser).toBe(true);
+    });
+
+    it('수단이 인증하지 않은 이메일은 중복 판단에 쓰지 않고 미인증으로 저장한다', async () => {
+      oauth.verify.mockResolvedValue({
+        providerUserId: 'k9',
+        email: 'victim@example.com',
+        emailVerified: false,
+      });
+      repo.findProvider.mockResolvedValue(null);
+      users.getAuthState.mockResolvedValue(state({ onboarded: false }));
+
+      await service.loginWithOAuth('kakao', credentials, NOW);
+
+      expect(repo.findProviderByEmail).not.toHaveBeenCalled();
+      expect(repo.createUserWithProvider).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ email: 'victim@example.com', emailVerifiedAt: null }),
+      );
     });
 
     it('같은 이메일이 다른 수단으로 가입돼 있으면 EMAIL_LINKED_OTHER_PROVIDER', async () => {
@@ -216,14 +238,21 @@ describe('AuthService', () => {
       await expectError(service.signupWithEmail(dto, NOW), 'EMAIL_ALREADY_EXISTS');
     });
 
-    it('인증 전 가입이면 비밀번호를 바꾸고 메일을 다시 보낸다', async () => {
+    it('인증 전 가입이면 비밀번호는 그대로 두고 인증 메일만 다시 보낸다 (선점 탈취 방지)', async () => {
       repo.findProvider.mockResolvedValue(emailProvider({ emailVerifiedAt: null }));
       repo.findProvidersOfUser.mockResolvedValue([emailProvider({ emailVerifiedAt: null })]);
       users.isOnboarded.mockResolvedValue(false);
 
-      await service.signupWithEmail(dto, NOW);
-      expect(repo.updatePasswordHash).toHaveBeenCalledWith('aup_1', 'new-hash');
-      expect(mail.sendEmailVerification).toHaveBeenCalled();
+      expect(await service.signupWithEmail(dto, NOW)).toEqual({ verificationSent: true });
+      expect(hasher.hash).not.toHaveBeenCalled();
+      expect(repo.createUserWithProvider).not.toHaveBeenCalled();
+      expect(repo.createAuthToken).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'usr_1', purpose: 'EMAIL_VERIFICATION' }),
+      );
+      expect(mail.sendEmailVerification).toHaveBeenCalledWith(
+        'fan@example.com',
+        expect.any(String),
+      );
     });
 
     it('다른 수단에 연결 중인(인증 전) 이메일이면 EMAIL_ALREADY_EXISTS', async () => {
@@ -233,7 +262,7 @@ describe('AuthService', () => {
         { id: 'aup_2', provider: 'KAKAO' },
       ]);
       await expectError(service.signupWithEmail(dto, NOW), 'EMAIL_ALREADY_EXISTS');
-      expect(repo.updatePasswordHash).not.toHaveBeenCalled();
+      expect(mail.sendEmailVerification).not.toHaveBeenCalled();
     });
 
     it('소셜 계정이 같은 이메일을 쓰면 EMAIL_LINKED_OTHER_PROVIDER', async () => {
@@ -400,18 +429,29 @@ describe('AuthService', () => {
       expect(result.refreshToken).toBe('rt_next');
     });
 
-    it('이미 쓴 토큰이 다시 오면 모든 세션을 폐기하고 REFRESH_TOKEN_REUSED', async () => {
-      repo.findRefreshToken.mockResolvedValue(storedToken({ usedAt: EARLIER }));
+    it('유예(10초)가 지나 이미 쓴 토큰이 다시 오면 모든 세션을 폐기하고 REFRESH_TOKEN_REUSED', async () => {
+      repo.findRefreshToken.mockResolvedValue(
+        storedToken({ usedAt: new Date(NOW.getTime() - 10_001) }),
+      );
       await expectError(service.refresh('rt_x', NOW), 'REFRESH_TOKEN_REUSED');
       expect(repo.revokeAllSessions).toHaveBeenCalledWith('usr_1', NOW);
       expect(repo.rotateRefreshToken).not.toHaveBeenCalled();
     });
 
-    it('동시에 같은 토큰으로 재발급해 교체에 실패해도 재사용으로 본다', async () => {
+    it('교체된 지 10초 안에 다시 오면 세션을 폐기하지 않고 INVALID_REFRESH_TOKEN (여러 탭)', async () => {
+      repo.findRefreshToken.mockResolvedValue(
+        storedToken({ usedAt: new Date(NOW.getTime() - 10_000) }),
+      );
+      await expectError(service.refresh('rt_x', NOW), 'INVALID_REFRESH_TOKEN');
+      expect(repo.revokeAllSessions).not.toHaveBeenCalled();
+      expect(repo.rotateRefreshToken).not.toHaveBeenCalled();
+    });
+
+    it('동시 요청에 져서 교체에 실패하면 세션을 폐기하지 않고 INVALID_REFRESH_TOKEN', async () => {
       repo.findRefreshToken.mockResolvedValue(storedToken());
       repo.rotateRefreshToken.mockResolvedValue(false);
-      await expectError(service.refresh('rt_x', NOW), 'REFRESH_TOKEN_REUSED');
-      expect(repo.revokeAllSessions).toHaveBeenCalled();
+      await expectError(service.refresh('rt_x', NOW), 'INVALID_REFRESH_TOKEN');
+      expect(repo.revokeAllSessions).not.toHaveBeenCalled();
     });
 
     it('만료되거나 폐기된 세션이면 INVALID_REFRESH_TOKEN', async () => {
