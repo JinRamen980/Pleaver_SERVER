@@ -71,6 +71,11 @@ export const envSchema = z.object({
   AWS_S3_BUCKET: z.string().optional(),
   AWS_CLOUDFRONT_DOMAIN: z.string().optional(),
 
+  // PortOne V2 (본인인증 · 결제). 없으면 호출 시 503 PORTONE_UNAVAILABLE
+  PORTONE_API_SECRET: z.string().optional(),
+  /** 하위 상점을 쓸 때만 */
+  PORTONE_STORE_ID: z.string().optional(),
+
   FCM_PROJECT_ID: z.string().optional(),
   FCM_CLIENT_EMAIL: z.string().optional(),
   FCM_PRIVATE_KEY: z.string().optional(),

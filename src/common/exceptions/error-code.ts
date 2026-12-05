@@ -123,6 +123,12 @@ export const ErrorCode = defineErrorCodes({
   // ── 보호소 ────────────────────────────────────
   SHELTER_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '보호소를 찾을 수 없습니다.' },
 
+  // ── 외부 연동 ─────────────────────────────────
+  PORTONE_UNAVAILABLE: {
+    status: HttpStatus.SERVICE_UNAVAILABLE,
+    message: '지금은 본인인증·결제 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.',
+  },
+
   // ── 미디어 ────────────────────────────────────
   MEDIA_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '파일을 찾을 수 없습니다.' },
   FILE_TOO_LARGE: {
