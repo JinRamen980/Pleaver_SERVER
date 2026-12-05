@@ -7,6 +7,7 @@ import { QueueModule } from './infra/queue/queue.module.js';
 import { RedisModule } from './infra/redis/redis.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { HealthModule } from './modules/health/health.module.js';
     // modules (API명세서 분류 하나 = 모듈 하나)
     HealthModule,
     AuthModule,
+    UsersModule,
   ],
 })
 export class AppModule {}
