@@ -122,6 +122,55 @@ export const ErrorCode = defineErrorCodes({
 
   // ── 보호소 ────────────────────────────────────
   SHELTER_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '보호소를 찾을 수 없습니다.' },
+  SHELTER_SUSPENDED: {
+    status: HttpStatus.FORBIDDEN,
+    message: '운영이 정지된 보호소입니다. 고객센터로 문의해 주세요.',
+  },
+
+  // ── 보호소 입점 ───────────────────────────────
+  APPLICATION_NOT_FOUND: {
+    status: HttpStatus.NOT_FOUND,
+    message: '입점 신청을 찾을 수 없습니다.',
+  },
+  APPLICATION_IN_PROGRESS: {
+    status: HttpStatus.CONFLICT,
+    message: '진행 중인 입점 신청이 있습니다.',
+  },
+  ALREADY_SHELTER: { status: HttpStatus.CONFLICT, message: '이미 보호소 계정입니다.' },
+  DOCUMENT_REQUIRED: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '기관 증빙 서류(동물보호센터 지정서 또는 사업자등록증·고유번호증)를 첨부해 주세요.',
+  },
+  NOT_EDITABLE: {
+    status: HttpStatus.CONFLICT,
+    message: '보완 요청 상태일 때만 수정할 수 있습니다.',
+  },
+  INVALID_APPLICATION_STATUS: {
+    status: HttpStatus.CONFLICT,
+    message: '현재 신청 상태에서는 할 수 없는 처리입니다.',
+  },
+  REASON_REQUIRED: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '반려·보완 요청 사유를 입력해 주세요.',
+  },
+
+  // ── 본인인증 ──────────────────────────────────
+  IDENTITY_NOT_VERIFIED: {
+    status: HttpStatus.FORBIDDEN,
+    message: '휴대폰 본인인증을 먼저 완료해 주세요.',
+  },
+  IDENTITY_VERIFICATION_NOT_FOUND: {
+    status: HttpStatus.NOT_FOUND,
+    message: '본인인증 내역을 찾을 수 없습니다.',
+  },
+  IDENTITY_VERIFICATION_FAILED: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '본인인증이 완료되지 않았습니다. 다시 인증해 주세요.',
+  },
+  IDENTITY_VERIFICATION_IN_USE: {
+    status: HttpStatus.CONFLICT,
+    message: '다른 계정에서 사용한 본인인증입니다.',
+  },
 
   // ── 외부 연동 ─────────────────────────────────
   PORTONE_UNAVAILABLE: {
