@@ -243,6 +243,41 @@ export class UsersService {
     await this.usersRepository.cancelWithdrawal(userId);
   }
 
+  /**
+   * PortOne 본인인증 결과를 사용자에 저장한다 (검증은 호출하는 쪽에서 끝낸 뒤).
+   * 다른 계정이 이미 쓴 본인인증 ID면 409 IDENTITY_VERIFICATION_IN_USE
+   */
+  async saveIdentityVerification(
+    userId: string,
+    identityVerificationId: string,
+    verifiedAt: Date,
+  ): Promise<void> {
+    const other = await this.usersRepository.findOtherUserByIdentityVerification(
+      identityVerificationId,
+      userId,
+    );
+    if (other) throw new AppException(ErrorCode.IDENTITY_VERIFICATION_IN_USE);
+    await this.usersRepository.saveIdentityVerification(userId, identityVerificationId, verifiedAt);
+  }
+
+  /** 마지막 본인인증. 인증하지 않았으면 null */
+  async getIdentityVerification(
+    userId: string,
+  ): Promise<{ identityVerificationId: string; verifiedAt: Date } | null> {
+    const user = await this.usersRepository.findIdentityVerification(userId);
+    if (!user?.identityVerificationId || !user.identityVerifiedAt) return null;
+    return {
+      identityVerificationId: user.identityVerificationId,
+      verifiedAt: user.identityVerifiedAt,
+    };
+  }
+
+  /** 이 본인인증 ID로 본인인증을 마친 사용자인지 (입점·입양 신청에서 확인) */
+  async isIdentityVerified(userId: string, identityVerificationId: string): Promise<boolean> {
+    const verification = await this.getIdentityVerification(userId);
+    return verification?.identityVerificationId === identityVerificationId;
+  }
+
   private validateNickname(rawNickname: string): string {
     const nickname = normalizeNickname(rawNickname);
     if (checkNicknameRule(nickname)) throw new AppException(ErrorCode.INVALID_NICKNAME);

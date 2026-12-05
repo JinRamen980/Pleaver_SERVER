@@ -174,4 +174,35 @@ export class UsersRepository {
     });
     return count > 0;
   }
+
+  findIdentityVerification(
+    id: string,
+  ): Promise<{ identityVerificationId: string | null; identityVerifiedAt: Date | null } | null> {
+    return this.prisma.user.findUnique({
+      where: { id },
+      select: { identityVerificationId: true, identityVerifiedAt: true },
+    });
+  }
+
+  /** 이 본인인증 ID를 저장한 다른 사용자 */
+  findOtherUserByIdentityVerification(
+    identityVerificationId: string,
+    exceptUserId: string,
+  ): Promise<{ id: string } | null> {
+    return this.prisma.user.findFirst({
+      where: { identityVerificationId, id: { not: exceptUserId } },
+      select: { id: true },
+    });
+  }
+
+  async saveIdentityVerification(
+    id: string,
+    identityVerificationId: string,
+    verifiedAt: Date,
+  ): Promise<void> {
+    await this.prisma.user.update({
+      where: { id },
+      data: { identityVerificationId, identityVerifiedAt: verifiedAt },
+    });
+  }
 }
