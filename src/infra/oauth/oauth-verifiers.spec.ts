@@ -63,10 +63,11 @@ describe('소셜 로그인 검증기', () => {
 
       const profile = await verifier.verify({ code: 'code', state: 'state' });
 
+      // 네이버는 이메일 인증 여부를 주지 않아 미인증으로 본다
       expect(profile).toEqual({
         providerUserId: 'n-1',
         email: 'fan@naver.com',
-        emailVerified: true,
+        emailVerified: false,
       });
       const [tokenUrl, tokenInit] = fetchMock.mock.calls[0];
       expect(tokenUrl).toBe('https://nid.naver.com/oauth2.0/token');
@@ -115,6 +116,48 @@ describe('소셜 로그인 검증기', () => {
       expect((fetchMock.mock.calls[0][1]?.body as URLSearchParams).toString()).toContain(
         'client_id=rest-key',
       );
+    });
+
+    it('ID Token이 함께 와도 인증 여부를 알 수 있는 사용자 정보로 판단한다', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ access_token: 'kakao-at', id_token: 'x.y.z' }))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            id: 12345,
+            kakao_account: {
+              email: 'fan@kakao.com',
+              is_email_valid: true,
+              is_email_verified: false,
+            },
+          }),
+        );
+
+      const profile = await verifier.verify({ code: 'code', redirectUri: 'https://web/cb' });
+
+      expect(profile).toEqual({
+        providerUserId: '12345',
+        email: 'fan@kakao.com',
+        emailVerified: false,
+      });
+      expect(fetchMock.mock.calls[1][0]).toBe('https://kapi.kakao.com/v2/user/me');
+    });
+
+    it('유효하지 않은(마스킹된) 이메일은 저장하지 않는다', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ access_token: 'kakao-at' }))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            id: 12345,
+            kakao_account: {
+              email: 'ka***@kakao.com',
+              is_email_valid: false,
+              is_email_verified: true,
+            },
+          }),
+        );
+
+      const profile = await verifier.verify({ code: 'code', redirectUri: 'https://web/cb' });
+      expect(profile).toEqual({ providerUserId: '12345', email: null, emailVerified: false });
     });
 
     it('code에 redirectUri가 없으면 INVALID_PROVIDER_TOKEN', async () => {
