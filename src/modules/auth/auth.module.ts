@@ -4,7 +4,17 @@ import { JwtModule } from '@nestjs/jwt';
 import type { Env } from '../../config/env.validation.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { OAuthModule } from '../../infra/oauth/oauth.module.js';
 import { UsersModule } from '../users/users.module.js';
+import { AuthMailService } from './auth-mail.service.js';
+import { AuthProvidersController } from './auth-providers.controller.js';
+import { AuthProvidersService } from './auth-providers.service.js';
+import { AuthController } from './auth.controller.js';
+import { AuthRepository } from './auth.repository.js';
+import { AuthService } from './auth.service.js';
+import { LoginAttemptLimiter } from './login-attempt.limiter.js';
+import { PasswordHasher } from './password-hasher.js';
+import { TokenService } from './token.service.js';
 
 /**
  * 인증·회원 모듈. JwtService와 UsersService(가드가 사용자 상태를 조회)를 전역으로 제공해
@@ -14,6 +24,7 @@ import { UsersModule } from '../users/users.module.js';
 @Module({
   imports: [
     UsersModule,
+    OAuthModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<Env, true>) => ({
@@ -22,7 +33,18 @@ import { UsersModule } from '../users/users.module.js';
       }),
     }),
   ],
-  providers: [JwtAuthGuard, RolesGuard],
+  controllers: [AuthController, AuthProvidersController],
+  providers: [
+    AuthService,
+    AuthProvidersService,
+    AuthRepository,
+    TokenService,
+    PasswordHasher,
+    LoginAttemptLimiter,
+    AuthMailService,
+    JwtAuthGuard,
+    RolesGuard,
+  ],
   exports: [JwtModule, UsersModule, JwtAuthGuard, RolesGuard],
 })
 export class AuthModule {}
