@@ -49,6 +49,11 @@ export interface UserSummary {
   profileImageUrl: string | null;
 }
 
+/** 다른 사용자에게 보여 주는 공개 프로필 */
+export interface UserPublicProfile extends UserSummary {
+  bio: string | null;
+}
+
 @Injectable()
 export class UsersService {
   constructor(
@@ -84,6 +89,12 @@ export class UsersService {
     if (!userIds.length) return [];
     const users = await this.usersRepository.findSummaries([...new Set(userIds)]);
     return users.map((user) => this.toSummary(user));
+  }
+
+  /** 공개 프로필. 없거나 탈퇴(요청 포함)했거나 가입 정보를 입력하지 않은 사용자면 null */
+  async findPublicProfile(userId: string): Promise<UserPublicProfile | null> {
+    const user = await this.usersRepository.findPublicProfile(userId);
+    return user ? { ...this.toSummary(user), bio: user.bio } : null;
   }
 
   async getMe(userId: string): Promise<UserMeResponseDto> {
