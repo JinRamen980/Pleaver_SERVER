@@ -120,8 +120,20 @@ export const ErrorCode = defineErrorCodes({
     message: '지급되지 않은 정산금이 있어 탈퇴할 수 없습니다.',
   },
 
+  // ── 보호소 ────────────────────────────────────
+  SHELTER_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '보호소를 찾을 수 없습니다.' },
+
   // ── 미디어 ────────────────────────────────────
   MEDIA_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '파일을 찾을 수 없습니다.' },
+  FILE_TOO_LARGE: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '파일 크기가 허용 범위를 넘었습니다.',
+  },
+  UNSUPPORTED_TYPE: { status: HttpStatus.BAD_REQUEST, message: '허용되지 않는 파일 형식입니다.' },
+  STORAGE_UNAVAILABLE: {
+    status: HttpStatus.SERVICE_UNAVAILABLE,
+    message: '지금은 파일을 업로드할 수 없습니다.',
+  },
 });
 
 export type ErrorDefinition = (typeof ErrorCode)[keyof typeof ErrorCode];
