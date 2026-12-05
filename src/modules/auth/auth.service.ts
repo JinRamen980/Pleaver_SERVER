@@ -61,7 +61,12 @@ export class AuthService {
       return this.login(linked.userId, now);
     }
 
-    if (profile.email && (await this.authRepository.findProviderByEmail(profile.email))) {
+    // 수단이 인증하지 않은 이메일은 남의 이메일일 수 있어 중복 판단에 쓰지 않는다
+    if (
+      profile.emailVerified &&
+      profile.email &&
+      (await this.authRepository.findProviderByEmail(profile.email))
+    ) {
       throw new AppException(ErrorCode.EMAIL_LINKED_OTHER_PROVIDER);
     }
 
@@ -72,6 +77,7 @@ export class AuthService {
         provider,
         providerUserId: profile.providerUserId,
         email: profile.email,
+        emailVerifiedAt: profile.emailVerified ? now : null,
       });
     } catch (error) {
       // 같은 계정으로 동시에 처음 로그인한 경우

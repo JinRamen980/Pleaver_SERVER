@@ -66,7 +66,9 @@ export const createAuthRepositoryFake = (store: InMemoryStore) => ({
     Promise.resolve(store.providers.filter((p) => p.userId === userId)),
   findProviderByEmail: (email: string, excludeUserId?: string) =>
     Promise.resolve(
-      store.providers.find((p) => p.email === email && p.userId !== excludeUserId) ?? null,
+      store.providers.find(
+        (p) => p.email === email && p.emailVerifiedAt && p.userId !== excludeUserId,
+      ) ?? null,
     ),
   createUserWithProvider: (userId: string, provider: NewAuthProvider) => {
     store.users.set(userId, {

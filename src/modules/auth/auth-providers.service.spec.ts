@@ -80,6 +80,33 @@ describe('AuthProvidersService', () => {
       );
     });
 
+    it('수단이 인증한 이메일만 인증된 이메일로 저장한다', async () => {
+      repo.findProvider.mockResolvedValue(null);
+      repo.findProviderOfUser.mockResolvedValue(null);
+
+      oauth.verify.mockResolvedValue({
+        providerUserId: 'k1',
+        email: 'fan@kakao.com',
+        emailVerified: false,
+      });
+      await service.link('usr_1', 'kakao', { idToken: 't' }, NOW);
+      expect(repo.createProvider).toHaveBeenLastCalledWith(
+        'usr_1',
+        expect.objectContaining({ email: 'fan@kakao.com', emailVerifiedAt: null }),
+      );
+
+      oauth.verify.mockResolvedValue({
+        providerUserId: 'g1',
+        email: 'fan@gmail.com',
+        emailVerified: true,
+      });
+      await service.link('usr_1', 'google', { idToken: 't' }, NOW);
+      expect(repo.createProvider).toHaveBeenLastCalledWith(
+        'usr_1',
+        expect.objectContaining({ email: 'fan@gmail.com', emailVerifiedAt: NOW }),
+      );
+    });
+
     it('이메일은 인증 전 상태로 연결하고 인증 메일을 보낸다', async () => {
       repo.findProvider.mockResolvedValue(null);
       repo.findProviderOfUser.mockResolvedValue(null);

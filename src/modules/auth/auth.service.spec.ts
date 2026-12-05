@@ -131,9 +131,32 @@ describe('AuthService', () => {
 
       expect(repo.createUserWithProvider).toHaveBeenCalledWith(
         expect.stringMatching(/^usr_/),
-        expect.objectContaining({ provider: 'GOOGLE', providerUserId: 'g1' }),
+        expect.objectContaining({
+          provider: 'GOOGLE',
+          providerUserId: 'g1',
+          email: 'fan@gmail.com',
+          emailVerifiedAt: NOW,
+        }),
       );
       expect(result.isNewUser).toBe(true);
+    });
+
+    it('수단이 인증하지 않은 이메일은 중복 판단에 쓰지 않고 미인증으로 저장한다', async () => {
+      oauth.verify.mockResolvedValue({
+        providerUserId: 'k9',
+        email: 'victim@example.com',
+        emailVerified: false,
+      });
+      repo.findProvider.mockResolvedValue(null);
+      users.getAuthState.mockResolvedValue(state({ onboarded: false }));
+
+      await service.loginWithOAuth('kakao', credentials, NOW);
+
+      expect(repo.findProviderByEmail).not.toHaveBeenCalled();
+      expect(repo.createUserWithProvider).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ email: 'victim@example.com', emailVerifiedAt: null }),
+      );
     });
 
     it('같은 이메일이 다른 수단으로 가입돼 있으면 EMAIL_LINKED_OTHER_PROVIDER', async () => {

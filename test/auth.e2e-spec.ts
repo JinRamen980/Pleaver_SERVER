@@ -21,14 +21,23 @@ import {
   InMemoryStore,
 } from './support/in-memory-auth.js';
 
-/** 소셜 수단 대신: idToken "{provider}:{sub}:{email}" 형식을 그대로 프로필로 쓴다 */
+/**
+ * 소셜 수단 대신: idToken "{provider}:{sub}:{email}[:unverified]" 형식을 그대로 프로필로 쓴다.
+ * 끝에 :unverified가 붙으면 수단이 인증하지 않은 이메일이다.
+ */
 const fakeOAuth = {
   verify: (provider: OAuthProviderName, credentials: OAuthCredentials) => {
-    const [tokenProvider, sub, email] = (credentials.idToken ?? credentials.code ?? '').split(':');
+    const [tokenProvider, sub, email, flag] = (credentials.idToken ?? credentials.code ?? '').split(
+      ':',
+    );
     if (tokenProvider !== provider || !sub) {
       return Promise.reject(new AppException(ErrorCode.INVALID_PROVIDER_TOKEN));
     }
-    return Promise.resolve({ providerUserId: sub, email: email || null, emailVerified: !!email });
+    return Promise.resolve({
+      providerUserId: sub,
+      email: email || null,
+      emailVerified: !!email && flag !== 'unverified',
+    });
   },
 };
 
@@ -339,6 +348,28 @@ describe('인증 · 회원 (e2e)', () => {
     expect(invalid.body.code).toBe('INVALID_PROVIDER_TOKEN');
 
     await http().post('/auth/oauth/line').send({ idToken: 'x' }).expect(400);
+  });
+
+  it('인증하지 않은 이메일(소셜 미인증 · 이메일 인증 전)로는 남의 가입을 막지 못한다', async () => {
+    // 공격자: 피해자 이메일을 넣은 미인증 카카오 계정, 인증하지 않은 이메일 가입
+    await http()
+      .post('/auth/oauth/kakao')
+      .send({ code: 'kakao:k-evil:owner@example.com:unverified', redirectUri: 'http://web/cb' })
+      .expect(200);
+    await http()
+      .post('/auth/email/signup')
+      .send({ email: 'owner2@example.com', password: 'Att@cker1' })
+      .expect(201);
+
+    // 피해자: 구글(인증된 이메일)로 가입하고 이메일 가입도 할 수 있다
+    await http()
+      .post('/auth/oauth/google')
+      .send({ idToken: 'google:g-owner:owner@example.com' })
+      .expect(200);
+    await http()
+      .post('/auth/oauth/google')
+      .send({ idToken: 'google:g-owner2:owner2@example.com' })
+      .expect(200);
   });
 
   it('로그인 수단 연결 · 해제 (마지막 수단은 해제 불가)', async () => {
