@@ -1,0 +1,255 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { AppException } from '../../common/exceptions/app.exception.js';
+import { ErrorCode } from '../../common/exceptions/error-code.js';
+import type { Role } from '../../common/types/auth-user.js';
+import { getAge } from '../../common/utils/age.js';
+import { isUniqueViolation } from '../../common/utils/prisma-error.js';
+import type { Env } from '../../config/env.validation.js';
+import type { CompleteOnboardingDto } from './dto/complete-onboarding.dto.js';
+import type { NicknameAvailabilityResponseDto } from './dto/nickname-availability.dto.js';
+import { OnboardingResponseDto } from './dto/onboarding-response.dto.js';
+import type { UpdateMeDto } from './dto/update-me.dto.js';
+import { UserMeResponseDto } from './dto/user-me-response.dto.js';
+import type { WithdrawalResponseDto, WithdrawDto } from './dto/withdraw.dto.js';
+import { checkNicknameRule, normalizeNickname } from './nickname.policy.js';
+import {
+  BIO_MAX_LENGTH,
+  MIN_SIGNUP_AGE,
+  NICKNAME_CHANGE_INTERVAL_DAYS,
+  WITHDRAWAL_GRACE_DAYS,
+} from './users.constants.js';
+import {
+  type ProfileUpdateData,
+  type UserAuthStateRecord,
+  UsersRepository,
+  type UserSummaryRecord,
+} from './users.repository.js';
+
+const DAY_MS = 86_400_000;
+
+/** 요청마다 인증 가드가 확인하는 사용자 상태 */
+export interface UserAuthState {
+  id: string;
+  role: Role;
+  onboarded: boolean;
+  /** 탈퇴(요청 포함)하지 않은 계정 */
+  active: boolean;
+  /** 이용 정지(기간 정지 중 · 영구 정지) */
+  suspended: boolean;
+  /** 탈퇴 요청 후 유예 기간 중 (다시 로그인하면 취소) */
+  withdrawalPending: boolean;
+  /** sessionId를 넘겨 조회했을 때만: 그 세션이 폐기되지 않았는지 */
+  sessionActive?: boolean;
+}
+
+/** 다른 모듈에 보여 줄 사용자 요약 */
+export interface UserSummary {
+  id: string;
+  nickname: string | null;
+  profileImageUrl: string | null;
+}
+
+@Injectable()
+export class UsersService {
+  constructor(
+    private readonly usersRepository: UsersRepository,
+    private readonly config: ConfigService<Env, true>,
+  ) {}
+
+  /**
+   * 인증 가드·로그인에서 쓰는 사용자 상태. 없는 사용자면 null.
+   * sessionId를 넘기면 sessionActive(세션이 폐기되지 않았는지)도 채운다
+   */
+  async getAuthState(
+    userId: string,
+    now = new Date(),
+    sessionId?: string,
+  ): Promise<UserAuthState | null> {
+    const user = await this.usersRepository.findAuthState(userId, sessionId);
+    if (!user) return null;
+    const state = this.toAuthState(user, now);
+    return sessionId ? { ...state, sessionActive: (user.authSessions?.length ?? 0) > 0 } : state;
+  }
+
+  async isOnboarded(userId: string): Promise<boolean> {
+    return (await this.getAuthState(userId))?.onboarded ?? false;
+  }
+
+  async findSummaryById(userId: string): Promise<UserSummary | null> {
+    const [summary] = await this.findSummariesByIds([userId]);
+    return summary ?? null;
+  }
+
+  async findSummariesByIds(userIds: string[]): Promise<UserSummary[]> {
+    if (!userIds.length) return [];
+    const users = await this.usersRepository.findSummaries([...new Set(userIds)]);
+    return users.map((user) => this.toSummary(user));
+  }
+
+  async getMe(userId: string): Promise<UserMeResponseDto> {
+    const user = await this.usersRepository.findProfile(userId);
+    if (!user) throw new AppException(ErrorCode.USER_NOT_FOUND);
+    return UserMeResponseDto.from(user, this.toMediaUrl(user.profileImage?.storageKey));
+  }
+
+  async completeOnboarding(
+    userId: string,
+    dto: CompleteOnboardingDto,
+    now = new Date(),
+  ): Promise<OnboardingResponseDto> {
+    const nickname = this.validateNickname(dto.nickname);
+    if (getAge(dto.birthDate, now) < MIN_SIGNUP_AGE) {
+      throw new AppException(ErrorCode.UNDER_AGE_14);
+    }
+    if (dto.agreements.terms !== true || dto.agreements.privacy !== true) {
+      throw new AppException(ErrorCode.REQUIRED_AGREEMENT);
+    }
+
+    const state = await this.usersRepository.findAuthState(userId);
+    if (!state) throw new AppException(ErrorCode.USER_NOT_FOUND);
+
+    let updated: boolean;
+    try {
+      updated = await this.usersRepository.completeOnboarding(userId, {
+        nickname,
+        birthDate: new Date(`${dto.birthDate}T00:00:00Z`),
+        termsAgreedAt: now,
+        privacyAgreedAt: now,
+        marketingAgreedAt: dto.agreements.marketing ? now : null,
+        onboardedAt: now,
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new AppException(ErrorCode.NICKNAME_TAKEN);
+      throw error;
+    }
+    if (!updated) throw new AppException(ErrorCode.ALREADY_ONBOARDED);
+
+    return OnboardingResponseDto.from({ id: userId, nickname, role: state.role });
+  }
+
+  async checkNicknameAvailability(
+    userId: string,
+    rawNickname: string,
+  ): Promise<NicknameAvailabilityResponseDto> {
+    const nickname = normalizeNickname(rawNickname);
+    const reason = checkNicknameRule(nickname);
+    if (reason) return { available: false, reason };
+
+    const owner = await this.usersRepository.findIdByNickname(nickname);
+    if (owner && owner.id !== userId) return { available: false, reason: 'TAKEN' };
+    return { available: true, reason: null };
+  }
+
+  async updateMe(userId: string, dto: UpdateMeDto, now = new Date()): Promise<UserMeResponseDto> {
+    const data: ProfileUpdateData = {};
+
+    if (dto.nickname !== undefined) {
+      const nickname = this.validateNickname(dto.nickname);
+      const current = await this.usersRepository.findForNicknameChange(userId);
+      if (!current) throw new AppException(ErrorCode.USER_NOT_FOUND);
+      if (current.nickname !== nickname) {
+        const changeableAt = current.nicknameChangedAt
+          ? current.nicknameChangedAt.getTime() + NICKNAME_CHANGE_INTERVAL_DAYS * DAY_MS
+          : 0;
+        if (changeableAt > now.getTime()) {
+          throw new AppException(ErrorCode.NICKNAME_CHANGE_LIMIT);
+        }
+        data.nickname = nickname;
+        data.nicknameChangedAt = now;
+      }
+    }
+
+    if (dto.bio !== undefined) {
+      const bio = dto.bio?.trim() || null;
+      if (bio && [...bio].length > BIO_MAX_LENGTH) throw new AppException(ErrorCode.BIO_TOO_LONG);
+      data.bio = bio;
+    }
+
+    if (dto.language !== undefined) data.language = dto.language;
+
+    if (dto.profileImageMediaId !== undefined) {
+      if (dto.profileImageMediaId !== null) {
+        const media = await this.usersRepository.findOwnedImage(dto.profileImageMediaId, userId);
+        if (!media) throw new AppException(ErrorCode.MEDIA_NOT_FOUND);
+      }
+      data.profileImageId = dto.profileImageMediaId;
+    }
+
+    if (Object.keys(data).length) {
+      try {
+        await this.usersRepository.updateProfile(userId, data);
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new AppException(ErrorCode.NICKNAME_TAKEN);
+        throw error;
+      }
+    }
+    return this.getMe(userId);
+  }
+
+  /**
+   * 탈퇴 요청: 30일 유예 후 삭제(삭제 배치는 별도). 모든 세션을 폐기(모든 기기에서 로그아웃)하고,
+   * 유예 중에는 인증 가드가 요청을 막고,
+   * 다시 로그인하면 취소된다. 진행 중인 정기 후원 해지 예약은 sponsorships 모듈 몫이다.
+   */
+  async requestWithdrawal(
+    userId: string,
+    dto: WithdrawDto,
+    now = new Date(),
+  ): Promise<WithdrawalResponseDto> {
+    const state = await this.usersRepository.findAuthState(userId);
+    if (!state || state.deletedAt) throw new AppException(ErrorCode.USER_NOT_FOUND);
+    if (state.role === 'SHELTER' && (await this.usersRepository.hasUnsettledRevenue(userId))) {
+      throw new AppException(ErrorCode.UNSETTLED_REVENUE);
+    }
+
+    const scheduledAt = new Date(now.getTime() + WITHDRAWAL_GRACE_DAYS * DAY_MS);
+    await this.usersRepository.requestWithdrawal(
+      userId,
+      now,
+      scheduledAt,
+      dto.reason?.trim() || null,
+    );
+    return { deleteScheduledAt: scheduledAt };
+  }
+
+  /** 유예 기간 중 다시 로그인하면 탈퇴를 취소한다 */
+  async cancelWithdrawal(userId: string): Promise<void> {
+    await this.usersRepository.cancelWithdrawal(userId);
+  }
+
+  private validateNickname(rawNickname: string): string {
+    const nickname = normalizeNickname(rawNickname);
+    if (checkNicknameRule(nickname)) throw new AppException(ErrorCode.INVALID_NICKNAME);
+    return nickname;
+  }
+
+  private toAuthState(user: UserAuthStateRecord, now: Date): UserAuthState {
+    const suspended =
+      user.status === 'BANNED' ||
+      (user.status === 'SUSPENDED' && (!user.suspendedUntil || user.suspendedUntil > now));
+    return {
+      id: user.id,
+      role: user.role,
+      onboarded: user.onboardedAt !== null,
+      active: user.deletedAt === null && user.withdrawalRequestedAt === null,
+      suspended,
+      withdrawalPending: user.deletedAt === null && user.withdrawalRequestedAt !== null,
+    };
+  }
+
+  private toSummary(user: UserSummaryRecord): UserSummary {
+    return {
+      id: user.id,
+      nickname: user.nickname,
+      profileImageUrl: this.toMediaUrl(user.profileImage?.storageKey),
+    };
+  }
+
+  /** 스토리지 객체 키 → CDN URL. media 모듈이 생기면 그쪽 URL 생성기로 옮긴다 */
+  private toMediaUrl(storageKey: string | undefined): string | null {
+    const domain = this.config.get('AWS_CLOUDFRONT_DOMAIN', { infer: true });
+    if (!storageKey || !domain) return null;
+    return `https://${domain.replace(/^https?:\/\//, '').replace(/\/$/, '')}/${storageKey}`;
+  }
+}

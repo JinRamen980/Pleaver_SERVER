@@ -4,15 +4,27 @@ import { JwtModule } from '@nestjs/jwt';
 import type { Env } from '../../config/env.validation.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { OAuthModule } from '../../infra/oauth/oauth.module.js';
+import { UsersModule } from '../users/users.module.js';
+import { AuthMailService } from './auth-mail.service.js';
+import { AuthProvidersController } from './auth-providers.controller.js';
+import { AuthProvidersService } from './auth-providers.service.js';
+import { AuthController } from './auth.controller.js';
+import { AuthRepository } from './auth.repository.js';
+import { AuthService } from './auth.service.js';
+import { LoginAttemptLimiter } from './login-attempt.limiter.js';
+import { PasswordHasher } from './password-hasher.js';
+import { TokenService } from './token.service.js';
 
 /**
- * 인증·회원 모듈. JwtService를 전역으로 제공해 어느 모듈에서든
- * @UseGuards(JwtAuthGuard, RolesGuard)를 쓸 수 있게 한다.
- * 로그인·토큰 재발급 API는 이 모듈에 controller/service로 추가한다.
+ * 인증·회원 모듈. JwtService와 UsersService(가드가 사용자 상태를 조회)를 전역으로 제공해
+ * 어느 모듈에서든 @UseGuards(JwtAuthGuard, RolesGuard)를 쓸 수 있게 한다.
  */
 @Global()
 @Module({
   imports: [
+    UsersModule,
+    OAuthModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<Env, true>) => ({
@@ -21,7 +33,18 @@ import { RolesGuard } from '../../common/guards/roles.guard.js';
       }),
     }),
   ],
-  providers: [JwtAuthGuard, RolesGuard],
-  exports: [JwtModule, JwtAuthGuard, RolesGuard],
+  controllers: [AuthController, AuthProvidersController],
+  providers: [
+    AuthService,
+    AuthProvidersService,
+    AuthRepository,
+    TokenService,
+    PasswordHasher,
+    LoginAttemptLimiter,
+    AuthMailService,
+    JwtAuthGuard,
+    RolesGuard,
+  ],
+  exports: [JwtModule, UsersModule, JwtAuthGuard, RolesGuard],
 })
 export class AuthModule {}

@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { envSchema } from './config/env.validation.js';
+import { MailModule } from './infra/mail/mail.module.js';
 import { PrismaModule } from './infra/prisma/prisma.module.js';
 import { QueueModule } from './infra/queue/queue.module.js';
 import { RedisModule } from './infra/redis/redis.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
   imports: [
@@ -15,10 +17,12 @@ import { HealthModule } from './modules/health/health.module.js';
     PrismaModule,
     RedisModule,
     QueueModule,
+    MailModule,
 
     // modules (API명세서 분류 하나 = 모듈 하나)
     HealthModule,
     AuthModule,
+    UsersModule,
   ],
 })
 export class AppModule {}

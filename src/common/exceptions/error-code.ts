@@ -3,12 +3,20 @@ import { HttpStatus } from '@nestjs/common';
 interface ErrorSpec {
   status: HttpStatus;
   message: string;
+  /** 응답 code를 키와 다르게 써야 할 때 (같은 code가 상태 코드만 다르게 쓰이는 경우) */
+  code?: string;
 }
 
-const defineErrorCodes = <T extends Record<string, ErrorSpec>>(specs: T) =>
-  Object.fromEntries(Object.entries(specs).map(([code, spec]) => [code, { code, ...spec }])) as {
-    readonly [K in keyof T]: T[K] & { code: K };
+type ErrorCodes<T extends Record<string, ErrorSpec>> = {
+  readonly [K in keyof T]: Omit<T[K], 'code'> & {
+    code: T[K] extends { code: infer C extends string } ? C : K;
   };
+};
+
+const defineErrorCodes = <const T extends Record<string, ErrorSpec>>(specs: T) =>
+  Object.fromEntries(
+    Object.entries(specs).map(([key, spec]) => [key, { ...spec, code: spec.code ?? key }]),
+  ) as ErrorCodes<T>;
 
 /**
  * 에러 코드는 이 파일 한 곳에서만 관리한다 (상태 코드 · 메시지 함께).
@@ -36,6 +44,84 @@ export const ErrorCode = defineErrorCodes({
   },
 
   // ── 도메인별 에러는 아래에 분류별로 추가 ──────
+
+  // ── 인증 ──────────────────────────────────────
+  INVALID_PROVIDER_TOKEN: {
+    status: HttpStatus.UNAUTHORIZED,
+    message: '소셜 로그인 정보를 확인할 수 없습니다.',
+  },
+  OAUTH_PROVIDER_UNAVAILABLE: {
+    status: HttpStatus.SERVICE_UNAVAILABLE,
+    message: '지금은 이 로그인 수단을 사용할 수 없습니다.',
+  },
+  EMAIL_LINKED_OTHER_PROVIDER: {
+    status: HttpStatus.CONFLICT,
+    message: '같은 이메일로 가입된 계정이 있습니다. 기존 계정으로 로그인한 뒤 연결해 주세요.',
+  },
+  EMAIL_ALREADY_EXISTS: { status: HttpStatus.CONFLICT, message: '이미 가입된 이메일입니다.' },
+  WEAK_PASSWORD: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '비밀번호는 8자 이상, 영문·숫자·특수문자를 모두 포함해야 합니다.',
+  },
+  INVALID_TOKEN: { status: HttpStatus.BAD_REQUEST, message: '잘못된 링크입니다.' },
+  LINK_TOKEN_EXPIRED: {
+    status: HttpStatus.GONE,
+    message: '링크가 만료되었습니다. 다시 요청해 주세요.',
+    code: 'TOKEN_EXPIRED',
+  },
+  INVALID_CREDENTIALS: {
+    status: HttpStatus.UNAUTHORIZED,
+    message: '이메일 또는 비밀번호가 일치하지 않습니다.',
+  },
+  EMAIL_NOT_VERIFIED: { status: HttpStatus.FORBIDDEN, message: '이메일 인증을 완료해 주세요.' },
+  TOO_MANY_ATTEMPTS: {
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    message: '로그인 시도가 너무 많습니다. 10분 후 다시 시도해 주세요.',
+  },
+  INVALID_REFRESH_TOKEN: {
+    status: HttpStatus.UNAUTHORIZED,
+    message: '다시 로그인해 주세요.',
+  },
+  REFRESH_TOKEN_REUSED: {
+    status: HttpStatus.UNAUTHORIZED,
+    message: '보안을 위해 모든 기기에서 로그아웃되었습니다. 다시 로그인해 주세요.',
+  },
+  ONBOARDING_REQUIRED: { status: HttpStatus.FORBIDDEN, message: '가입 정보를 먼저 입력해 주세요.' },
+  ACCOUNT_SUSPENDED: { status: HttpStatus.FORBIDDEN, message: '이용이 정지된 계정입니다.' },
+  PROVIDER_ALREADY_LINKED: {
+    status: HttpStatus.CONFLICT,
+    message: '이미 다른 계정에 연결된 로그인 수단입니다.',
+  },
+  LAST_PROVIDER: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '마지막 로그인 수단은 해제할 수 없습니다.',
+  },
+
+  // ── 회원 ──────────────────────────────────────
+  USER_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '사용자를 찾을 수 없습니다.' },
+  ALREADY_ONBOARDED: { status: HttpStatus.CONFLICT, message: '이미 가입 정보를 입력했습니다.' },
+  NICKNAME_TAKEN: { status: HttpStatus.CONFLICT, message: '이미 사용 중인 닉네임입니다.' },
+  INVALID_NICKNAME: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '닉네임은 2~12자이며 사용할 수 없는 단어를 포함할 수 없습니다.',
+  },
+  UNDER_AGE_14: { status: HttpStatus.FORBIDDEN, message: '만 14세 미만은 가입할 수 없습니다.' },
+  REQUIRED_AGREEMENT: { status: HttpStatus.BAD_REQUEST, message: '필수 약관에 동의해 주세요.' },
+  NICKNAME_CHANGE_LIMIT: {
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    message: '닉네임은 30일에 한 번만 변경할 수 있습니다.',
+  },
+  BIO_TOO_LONG: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '한 줄 소개는 50자까지 쓸 수 있습니다.',
+  },
+  UNSETTLED_REVENUE: {
+    status: HttpStatus.CONFLICT,
+    message: '지급되지 않은 정산금이 있어 탈퇴할 수 없습니다.',
+  },
+
+  // ── 미디어 ────────────────────────────────────
+  MEDIA_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '파일을 찾을 수 없습니다.' },
 });
 
 export type ErrorDefinition = (typeof ErrorCode)[keyof typeof ErrorCode];
