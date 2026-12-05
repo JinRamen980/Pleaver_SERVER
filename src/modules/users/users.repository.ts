@@ -34,12 +34,17 @@ const SUMMARY_SELECT = {
   profileImage: { select: { purpose: true, storageKey: true } },
 } satisfies Prisma.UserSelect;
 
+const PUBLIC_PROFILE_SELECT = { ...SUMMARY_SELECT, bio: true } satisfies Prisma.UserSelect;
+
 export type UserAuthStateRecord = Prisma.UserGetPayload<{ select: typeof AUTH_STATE_SELECT }> & {
   /** sessionId를 넘겼을 때만: 폐기되지 않은 그 세션 (없으면 빈 배열) */
   authSessions?: { id: string }[];
 };
 export type UserProfileRecord = Prisma.UserGetPayload<{ select: typeof PROFILE_SELECT }>;
 export type UserSummaryRecord = Prisma.UserGetPayload<{ select: typeof SUMMARY_SELECT }>;
+export type UserPublicProfileRecord = Prisma.UserGetPayload<{
+  select: typeof PUBLIC_PROFILE_SELECT;
+}>;
 
 export interface OnboardingData {
   nickname: string;
@@ -82,6 +87,14 @@ export class UsersRepository {
 
   findSummaries(ids: string[]): Promise<UserSummaryRecord[]> {
     return this.prisma.user.findMany({ where: { id: { in: ids } }, select: SUMMARY_SELECT });
+  }
+
+  /** 탈퇴(요청 포함)하지 않고 가입 정보를 입력한 사용자 */
+  findPublicProfile(id: string): Promise<UserPublicProfileRecord | null> {
+    return this.prisma.user.findUnique({
+      where: { id, deletedAt: null, withdrawalRequestedAt: null, onboardedAt: { not: null } },
+      select: PUBLIC_PROFILE_SELECT,
+    });
   }
 
   findIdByNickname(nickname: string): Promise<{ id: string } | null> {

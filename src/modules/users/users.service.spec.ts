@@ -52,6 +52,7 @@ describe('UsersService', () => {
     findAuthState: vi.fn(),
     findProfile: vi.fn(),
     findSummaries: vi.fn(),
+    findPublicProfile: vi.fn(),
     findIdByNickname: vi.fn(),
     findForNicknameChange: vi.fn(),
     completeOnboarding: vi.fn(),
@@ -117,6 +118,30 @@ describe('UsersService', () => {
       repo.findAuthState.mockResolvedValue(authState({ withdrawalRequestedAt: NOW }));
       const state = await service.getAuthState('usr_1', NOW);
       expect(state).toMatchObject({ active: false, withdrawalPending: true });
+    });
+  });
+
+  describe('findPublicProfile', () => {
+    it('공개 프로필에 이미지 URL과 소개를 담는다', async () => {
+      repo.findPublicProfile.mockResolvedValue({
+        id: 'usr_2',
+        nickname: '뽀삐이모',
+        bio: '오늘도 화이팅',
+        profileImage: { purpose: 'PROFILE', storageKey: 'public/profile/p.jpg' },
+      });
+      media.urlFor.mockReturnValue('https://cdn.example.com/public/profile/p.jpg');
+
+      await expect(service.findPublicProfile('usr_2')).resolves.toEqual({
+        id: 'usr_2',
+        nickname: '뽀삐이모',
+        profileImageUrl: 'https://cdn.example.com/public/profile/p.jpg',
+        bio: '오늘도 화이팅',
+      });
+    });
+
+    it('없거나 탈퇴한 사용자면 null', async () => {
+      repo.findPublicProfile.mockResolvedValue(null);
+      await expect(service.findPublicProfile('usr_x')).resolves.toBeNull();
     });
   });
 
