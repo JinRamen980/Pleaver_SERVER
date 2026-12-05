@@ -178,6 +178,21 @@ export const ErrorCode = defineErrorCodes({
     message: '지금은 본인인증·결제 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.',
   },
 
+  // ── 보호 동물 ─────────────────────────────────
+  ANIMAL_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '보호 동물을 찾을 수 없습니다.' },
+
+  // ── 커뮤니티 ──────────────────────────────────
+  FORBIDDEN_WORD: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '사용할 수 없는 단어가 포함되어 있습니다.',
+  },
+  SUSPENDED: { status: HttpStatus.FORBIDDEN, message: '커뮤니티 이용이 제한된 상태입니다.' },
+  CANNOT_FOLLOW_SELF: {
+    status: HttpStatus.BAD_REQUEST,
+    message: '자기 자신은 팔로우할 수 없습니다.',
+  },
+  BLOCKED: { status: HttpStatus.FORBIDDEN, message: '차단 관계인 사용자입니다.' },
+
   // ── 미디어 ────────────────────────────────────
   MEDIA_NOT_FOUND: { status: HttpStatus.NOT_FOUND, message: '파일을 찾을 수 없습니다.' },
   FILE_TOO_LARGE: {
