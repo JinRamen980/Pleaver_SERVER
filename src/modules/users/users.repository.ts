@@ -174,4 +174,47 @@ export class UsersRepository {
     });
     return count > 0;
   }
+
+  findIdentityVerification(
+    id: string,
+  ): Promise<{ identityVerificationId: string | null; identityVerifiedAt: Date | null } | null> {
+    return this.prisma.user.findUnique({
+      where: { id },
+      select: { identityVerificationId: true, identityVerifiedAt: true },
+    });
+  }
+
+  /** 이 본인인증 ID를 저장한 다른 사용자 */
+  findOtherUserByIdentityVerification(
+    identityVerificationId: string,
+    exceptUserId: string,
+  ): Promise<{ id: string } | null> {
+    return this.prisma.user.findFirst({
+      where: { identityVerificationId, id: { not: exceptUserId } },
+      select: { id: true },
+    });
+  }
+
+  async saveIdentityVerification(
+    id: string,
+    identityVerificationId: string,
+    verifiedAt: Date,
+  ): Promise<void> {
+    await this.prisma.user.update({
+      where: { id },
+      data: { identityVerificationId, identityVerifiedAt: verifiedAt },
+    });
+  }
+
+  /** 로그인 수단에 있는 이메일 (인증된 것 먼저) */
+  async findProviderEmails(userId: string): Promise<string[]> {
+    const providers = await this.prisma.authProvider.findMany({
+      where: { userId, email: { not: null } },
+      select: { email: true, emailVerifiedAt: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    return providers
+      .sort((a, b) => Number(b.emailVerifiedAt !== null) - Number(a.emailVerifiedAt !== null))
+      .flatMap((provider) => (provider.email ? [provider.email] : []));
+  }
 }

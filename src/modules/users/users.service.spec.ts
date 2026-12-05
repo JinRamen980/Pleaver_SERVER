@@ -58,6 +58,9 @@ describe('UsersService', () => {
     updateProfile: vi.fn(),
     requestWithdrawal: vi.fn(),
     cancelWithdrawal: vi.fn(),
+    findIdentityVerification: vi.fn(),
+    findOtherUserByIdentityVerification: vi.fn(),
+    saveIdentityVerification: vi.fn(),
     hasUnsettledRevenue: vi.fn(),
     findMarketingAgreedAt: vi.fn(),
     agreeMarketing: vi.fn(),
@@ -326,6 +329,26 @@ describe('UsersService', () => {
       repo.hasUnsettledRevenue.mockResolvedValue(true);
       await expectError(service.requestWithdrawal('usr_1', {}, NOW), 'UNSETTLED_REVENUE');
       expect(repo.requestWithdrawal).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('본인인증', () => {
+    it('다른 계정이 쓴 본인인증 ID면 409 IDENTITY_VERIFICATION_IN_USE', async () => {
+      repo.findOtherUserByIdentityVerification.mockResolvedValue({ id: 'usr_2' });
+      await expectError(
+        service.saveIdentityVerification('usr_1', 'iv_1', NOW),
+        'IDENTITY_VERIFICATION_IN_USE',
+      );
+      expect(repo.saveIdentityVerification).not.toHaveBeenCalled();
+    });
+
+    it('저장한 본인인증 ID와 같을 때만 인증된 것으로 본다', async () => {
+      repo.findIdentityVerification.mockResolvedValue({
+        identityVerificationId: 'iv_1',
+        identityVerifiedAt: NOW,
+      });
+      await expect(service.isIdentityVerified('usr_1', 'iv_1')).resolves.toBe(true);
+      await expect(service.isIdentityVerified('usr_1', 'iv_2')).resolves.toBe(false);
     });
   });
 });
