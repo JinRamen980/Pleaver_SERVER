@@ -8,6 +8,7 @@ import { AppException } from '../src/common/exceptions/app.exception.js';
 import { ErrorCode } from '../src/common/exceptions/error-code.js';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter.js';
 import { envSchema } from '../src/config/env.validation.js';
+import { OAuthNonceStore } from '../src/infra/oauth/oauth-nonce.store.js';
 import { ObjectStorage } from '../src/infra/storage/object-storage.js';
 import { AuthMailService } from '../src/modules/auth/auth-mail.service.js';
 import { AuthModule } from '../src/modules/auth/auth.module.js';
@@ -21,6 +22,7 @@ import { MediaModule } from '../src/modules/media/media.module.js';
 import { MediaRepository } from '../src/modules/media/media.repository.js';
 import { UsersRepository } from '../src/modules/users/users.repository.js';
 import { type UserAuthState, UsersService } from '../src/modules/users/users.service.js';
+import { InMemoryOAuthNonceStore } from './support/in-memory-auth.js';
 
 const MB = 1024 * 1024;
 
@@ -79,6 +81,8 @@ describe('공통 API (e2e)', () => {
       .useValue(devicesRepository)
       .overrideProvider(InquiriesRepository)
       .useValue(inquiriesRepository)
+      .overrideProvider(OAuthNonceStore)
+      .useValue(new InMemoryOAuthNonceStore())
       .compile();
 
     app = moduleRef.createNestApplication();
