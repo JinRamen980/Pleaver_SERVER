@@ -1,10 +1,12 @@
 import type { ConfigService } from '@nestjs/config';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { AppException } from '../../common/exceptions/app.exception.js';
 import type { Env } from '../../config/env.validation.js';
 import { AppleOAuthVerifier } from './apple-oauth.verifier.js';
 import { GoogleOAuthVerifier } from './google-oauth.verifier.js';
 import { KakaoOAuthVerifier } from './kakao-oauth.verifier.js';
 import { NaverOAuthVerifier } from './naver-oauth.verifier.js';
+import { hashNonce } from './oauth-nonce.store.js';
 
 const configOf = (values: Partial<Record<keyof Env, string>>) =>
   ({ get: (key: keyof Env) => values[key] }) as unknown as ConfigService<Env, true>;
@@ -46,7 +48,66 @@ describe('소셜 로그인 검증기', () => {
 
   it('잘못된 ID Token이면 INVALID_PROVIDER_TOKEN', async () => {
     const verifier = new AppleOAuthVerifier(configOf({ APPLE_CLIENT_ID: 'com.pleaver.web' }));
-    await expectError(verifier.verify({ idToken: 'not-a-jwt' }), 'INVALID_PROVIDER_TOKEN');
+    await expectError(
+      verifier.verify({ idToken: 'not-a-jwt', nonce: 'n' }),
+      'INVALID_PROVIDER_TOKEN',
+    );
+  });
+
+  describe('ID Token 직접 경로의 nonce', () => {
+    const signAppleToken = async (claims: Record<string, unknown>) => {
+      const { publicKey, privateKey } = await generateKeyPair('RS256');
+      const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
+      fetchMock.mockResolvedValue(jsonResponse({ keys: [jwk] }));
+      return new SignJWT(claims)
+        .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
+        .setIssuer('https://appleid.apple.com')
+        .setAudience('com.pleaver.web')
+        .setSubject('apple-sub')
+        .setIssuedAt()
+        .setExpirationTime('5m')
+        .sign(privateKey);
+    };
+    const apple = () => new AppleOAuthVerifier(configOf({ APPLE_CLIENT_ID: 'com.pleaver.web' }));
+
+    it('nonce 클레임이 원문의 SHA-256 hex와 같으면 통과한다', async () => {
+      const idToken = await signAppleToken({
+        nonce: hashNonce('raw-nonce'),
+        email: 'fan@icloud.com',
+        email_verified: 'true',
+      });
+      expect(await apple().verify({ idToken, nonce: 'raw-nonce' })).toEqual({
+        providerUserId: 'apple-sub',
+        email: 'fan@icloud.com',
+        emailVerified: true,
+      });
+    });
+
+    it('nonce를 보내지 않거나 다르면 INVALID_PROVIDER_TOKEN', async () => {
+      const idToken = await signAppleToken({ nonce: hashNonce('raw-nonce') });
+      await expectError(apple().verify({ idToken }), 'INVALID_PROVIDER_TOKEN');
+      await expectError(apple().verify({ idToken, nonce: 'other' }), 'INVALID_PROVIDER_TOKEN');
+      // 해시가 아닌 원문이 클레임에 있어도 거절한다
+      const rawToken = await signAppleToken({ nonce: 'raw-nonce' });
+      await expectError(
+        apple().verify({ idToken: rawToken, nonce: 'raw-nonce' }),
+        'INVALID_PROVIDER_TOKEN',
+      );
+    });
+
+    it('google · 카카오 ID Token도 nonce 없이는 받지 않는다', async () => {
+      await expectError(
+        new GoogleOAuthVerifier(configOf({ GOOGLE_CLIENT_ID: 'gid' })).verify({ idToken: 'x' }),
+        'INVALID_PROVIDER_TOKEN',
+      );
+      await expectError(
+        new KakaoOAuthVerifier(configOf({ KAKAO_REST_API_KEY: 'rest-key' })).verify({
+          idToken: 'x',
+        }),
+        'INVALID_PROVIDER_TOKEN',
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   describe('네이버', () => {

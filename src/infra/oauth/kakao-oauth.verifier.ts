@@ -4,7 +4,7 @@ import { AppException } from '../../common/exceptions/app.exception.js';
 import { ErrorCode } from '../../common/exceptions/error-code.js';
 import { normalizeEmail } from '../../common/utils/email.js';
 import type { Env } from '../../config/env.validation.js';
-import { getWithBearer, IdTokenVerifier, isTrue, postForm } from './oauth-http.js';
+import { expectedNonceOf, getWithBearer, IdTokenVerifier, isTrue, postForm } from './oauth-http.js';
 import type { OAuthCredentials, OAuthProfile, OAuthVerifier } from './oauth.types.js';
 
 const TOKEN_URL = 'https://kauth.kakao.com/oauth/token';
@@ -23,7 +23,7 @@ interface KakaoUserResponse {
 
 /**
  * 카카오: 웹은 authorization code를 교환해 받은 Access Token으로 사용자 정보(/v2/user/me)를 조회한다.
- * 앱 SDK가 준 ID Token도 받는다.
+ * 앱 SDK가 준 ID Token도 받는다 (서버 발급 nonce(해시)가 실려 있어야 한다).
  *
  * 이메일 인증 여부 (https://developers.kakao.com/docs/latest/ko/kakaologin/rest-api#kakaoaccount,
  * #request-token-response-id-token, common#policy-user-info-email):
@@ -49,7 +49,11 @@ export class KakaoOAuthVerifier implements OAuthVerifier {
       return this.fetchProfile(tokens.access_token);
     }
     if (credentials.idToken) {
-      return this.verifyIdToken(credentials.idToken, restApiKey, credentials.nonce);
+      return this.verifyIdToken(
+        credentials.idToken,
+        restApiKey,
+        expectedNonceOf(credentials.nonce),
+      );
     }
     throw new AppException(ErrorCode.INVALID_PROVIDER_TOKEN);
   }
@@ -57,9 +61,9 @@ export class KakaoOAuthVerifier implements OAuthVerifier {
   private async verifyIdToken(
     idToken: string,
     restApiKey: string,
-    nonce: string | undefined,
+    expectedNonce: string,
   ): Promise<OAuthProfile> {
-    const payload = await this.idTokenVerifier.verify(idToken, [restApiKey], nonce);
+    const payload = await this.idTokenVerifier.verify(idToken, [restApiKey], expectedNonce);
     const email = typeof payload.email === 'string' ? normalizeEmail(payload.email) : null;
     // ID Token에는 이메일 인증 여부가 없어 미인증으로 본다 (클래스 주석 참고)
     return { providerUserId: payload.sub!, email, emailVerified: false };
