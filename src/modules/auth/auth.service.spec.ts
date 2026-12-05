@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { AppException } from '../../common/exceptions/app.exception.js';
 import { OAuthService } from '../../infra/oauth/oauth.service.js';
+import { DevicesService } from '../devices/devices.service.js';
 import { UsersService, type UserAuthState } from '../users/users.service.js';
 import { AuthMailService } from './auth-mail.service.js';
 import { AuthRepository } from './auth.repository.js';
@@ -69,6 +70,7 @@ describe('AuthService', () => {
   const hasher = { hash: vi.fn(), verify: vi.fn() };
   const limiter = { isLocked: vi.fn(), recordFailure: vi.fn(), reset: vi.fn() };
   const mail = { sendEmailVerification: vi.fn(), sendPasswordReset: vi.fn() };
+  const devices = { remove: vi.fn() };
 
   beforeEach(async () => {
     vi.resetAllMocks();
@@ -86,6 +88,7 @@ describe('AuthService', () => {
     hasher.hash.mockResolvedValue('new-hash');
     mail.sendPasswordReset.mockResolvedValue(undefined);
     users.getAuthState.mockResolvedValue(state());
+    repo.revokeSession.mockResolvedValue({ deviceId: null });
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -97,6 +100,7 @@ describe('AuthService', () => {
         { provide: PasswordHasher, useValue: hasher },
         { provide: LoginAttemptLimiter, useValue: limiter },
         { provide: AuthMailService, useValue: mail },
+        { provide: DevicesService, useValue: devices },
       ],
     }).compile();
     service = moduleRef.get(AuthService);
@@ -469,14 +473,26 @@ describe('AuthService', () => {
   });
 
   describe('logout', () => {
-    it('내 세션이면 폐기한다', async () => {
+    it('내 세션이면 폐기하고 연결된 기기의 푸시 토큰을 지운다', async () => {
+      repo.findRefreshToken.mockResolvedValue({
+        id: 'rft_1',
+        sessionId: 'ses_1',
+        session: { userId: 'usr_1', revokedAt: null },
+      });
+      repo.revokeSession.mockResolvedValue({ deviceId: 'dev_1' });
+      await service.logout({ id: 'usr_1', role: 'DONOR' }, 'rt_x', NOW);
+      expect(repo.revokeSession).toHaveBeenCalledWith('ses_1', NOW);
+      expect(devices.remove).toHaveBeenCalledWith('dev_1');
+    });
+
+    it('기기가 연결되지 않은 세션이면 기기는 건드리지 않는다', async () => {
       repo.findRefreshToken.mockResolvedValue({
         id: 'rft_1',
         sessionId: 'ses_1',
         session: { userId: 'usr_1', revokedAt: null },
       });
       await service.logout({ id: 'usr_1', role: 'DONOR' }, 'rt_x', NOW);
-      expect(repo.revokeSession).toHaveBeenCalledWith('ses_1', NOW);
+      expect(devices.remove).not.toHaveBeenCalled();
     });
 
     it('다른 사람의 토큰이면 아무것도 하지 않는다', async () => {

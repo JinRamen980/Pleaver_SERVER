@@ -156,17 +156,12 @@ export class AuthRepository {
     });
   }
 
-  /** 세션 하나 폐기 (로그아웃). 세션에 연결된 기기의 푸시 토큰도 지운다 */
-  async revokeSession(sessionId: string, at: Date): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const session = await tx.authSession.update({
-        where: { id: sessionId },
-        data: { revokedAt: at },
-        select: { deviceId: true },
-      });
-      if (session.deviceId) {
-        await tx.device.deleteMany({ where: { id: session.deviceId } });
-      }
+  /** 세션 하나 폐기 (로그아웃). 세션에 연결된 기기 ID를 돌려준다 (푸시 토큰 삭제는 DevicesService) */
+  async revokeSession(sessionId: string, at: Date): Promise<{ deviceId: string | null }> {
+    return this.prisma.authSession.update({
+      where: { id: sessionId },
+      data: { revokedAt: at },
+      select: { deviceId: true },
     });
   }
 

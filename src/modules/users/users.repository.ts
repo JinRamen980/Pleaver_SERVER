@@ -20,7 +20,7 @@ const PROFILE_SELECT = {
   language: true,
   role: true,
   onboardedAt: true,
-  profileImage: { select: { storageKey: true } },
+  profileImage: { select: { purpose: true, storageKey: true } },
   shelter: { select: { id: true } },
   authProviders: {
     select: { provider: true, email: true, emailVerifiedAt: true },
@@ -31,7 +31,7 @@ const PROFILE_SELECT = {
 const SUMMARY_SELECT = {
   id: true,
   nickname: true,
-  profileImage: { select: { storageKey: true } },
+  profileImage: { select: { purpose: true, storageKey: true } },
 } satisfies Prisma.UserSelect;
 
 export type UserAuthStateRecord = Prisma.UserGetPayload<{ select: typeof AUTH_STATE_SELECT }> & {
@@ -104,25 +104,32 @@ export class UsersRepository {
     return count > 0;
   }
 
-  /** 본인 소유의 사용 가능한 이미지 파일 */
-  findOwnedImage(mediaId: string, ownerUserId: string): Promise<{ id: string } | null> {
-    return this.prisma.media.findFirst({
-      where: { id: mediaId, ownerUserId, type: 'IMAGE', status: { not: 'DELETED' } },
-      select: { id: true },
+  async updateProfile(id: string, data: ProfileUpdateData): Promise<void> {
+    await this.prisma.user.update({ where: { id }, data });
+  }
+
+  findMarketingAgreedAt(id: string): Promise<{ marketingAgreedAt: Date | null } | null> {
+    return this.prisma.user.findUnique({ where: { id }, select: { marketingAgreedAt: true } });
+  }
+
+  /** 마케팅 수신 동의. 이미 동의했으면 처음 동의 시각을 유지한다 */
+  async agreeMarketing(id: string, at: Date): Promise<void> {
+    await this.prisma.user.updateMany({
+      where: { id, marketingAgreedAt: null },
+      data: { marketingAgreedAt: at },
     });
   }
 
-  /** 프로필 수정. 새 프로필 이미지는 같은 트랜잭션에서 ATTACHED로 바꾼다 */
-  async updateProfile(id: string, data: ProfileUpdateData): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id }, data });
-      if (data.profileImageId) {
-        await tx.media.update({
-          where: { id: data.profileImageId },
-          data: { status: 'ATTACHED', attachedAt: new Date() },
-        });
-      }
+  async withdrawMarketing(id: string): Promise<void> {
+    await this.prisma.user.update({ where: { id }, data: { marketingAgreedAt: null } });
+  }
+
+  async findMarketingAgreedIds(ids: string[]): Promise<string[]> {
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: ids }, marketingAgreedAt: { not: null } },
+      select: { id: true },
     });
+    return users.map((user) => user.id);
   }
 
   /** 탈퇴 요청: 탈퇴 예약을 기록하고 계정의 모든 세션을 폐기한다 */

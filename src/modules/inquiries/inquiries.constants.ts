@@ -1,0 +1,5 @@
+export const INQUIRY_CATEGORY_MAX_LENGTH = 30;
+export const INQUIRY_TITLE_MAX_LENGTH = 100;
+export const INQUIRY_BODY_MAX_LENGTH = 2000;
+
+export const INQUIRY_STATUSES = ['OPEN', 'ANSWERED', 'CLOSED'] as const;

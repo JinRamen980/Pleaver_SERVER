@@ -5,6 +5,7 @@ import type { Env } from '../../config/env.validation.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { OAuthModule } from '../../infra/oauth/oauth.module.js';
+import { DevicesModule } from '../devices/devices.module.js';
 import { UsersModule } from '../users/users.module.js';
 import { AuthMailService } from './auth-mail.service.js';
 import { AuthProvidersController } from './auth-providers.controller.js';
@@ -24,6 +25,7 @@ import { TokenService } from './token.service.js';
 @Module({
   imports: [
     UsersModule,
+    DevicesModule,
     OAuthModule,
     JwtModule.registerAsync({
       inject: [ConfigService],

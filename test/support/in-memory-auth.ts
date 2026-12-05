@@ -119,7 +119,7 @@ export const createAuthRepositoryFake = (store: InMemoryStore) => ({
   },
   revokeSession: (sessionId: string, at: Date) => {
     store.sessions.get(sessionId)!.revokedAt = at;
-    return Promise.resolve();
+    return Promise.resolve({ deviceId: null });
   },
   revokeAllSessions: (userId: string, at: Date) => {
     revokeAll(store, userId, at);
@@ -198,7 +198,6 @@ export const createUsersRepositoryFake = (store: InMemoryStore) => ({
     Object.assign(user, { nickname: data.nickname, onboardedAt: data.onboardedAt });
     return Promise.resolve(true);
   },
-  findOwnedImage: () => Promise.resolve(null),
   updateProfile: (id: string, data: ProfileUpdateData) => {
     Object.assign(store.users.get(id)!, data);
     return Promise.resolve();
@@ -213,6 +212,10 @@ export const createUsersRepositoryFake = (store: InMemoryStore) => ({
     return Promise.resolve();
   },
   hasUnsettledRevenue: () => Promise.resolve(false),
+  findMarketingAgreedAt: () => Promise.resolve({ marketingAgreedAt: null }),
+  agreeMarketing: () => Promise.resolve(),
+  withdrawMarketing: () => Promise.resolve(),
+  findMarketingAgreedIds: () => Promise.resolve([]),
 });
 
 const createProvider = (store: InMemoryStore, userId: string, provider: NewAuthProvider) => {
