@@ -323,11 +323,6 @@ export class CommunityPostsRepository {
     });
   }
 
-  /** TEMP: shelters 모듈이 병렬 개발 중이라 태그할 보호소를 직접 조회한다 (머지 후 SheltersService로) */
-  findShelter(id: string): Promise<{ id: string } | null> {
-    return this.prisma.shelter.findUnique({ where: { id }, select: { id: true } });
-  }
-
   /** TEMP: animals 모듈이 병렬 개발 중이라 태그할 동물을 직접 조회한다 (머지 후 AnimalsService로) */
   findAnimal(id: string): Promise<{ id: string; shelterId: string } | null> {
     return this.prisma.animal.findFirst({
