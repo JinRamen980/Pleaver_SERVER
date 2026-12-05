@@ -33,6 +33,7 @@ const userState = (overrides: Partial<UserAuthState> = {}): UserAuthState => ({
   active: true,
   suspended: false,
   withdrawalPending: false,
+  sessionActive: true,
   ...overrides,
 });
 
