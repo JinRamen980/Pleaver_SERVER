@@ -1,0 +1,269 @@
+import { ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import { AppException } from '../../common/exceptions/app.exception.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import { UsersRepository } from './users.repository.js';
+import { UsersService } from './users.service.js';
+
+const NOW = new Date('2026-12-05T03:00:00Z');
+const DAY_MS = 86_400_000;
+
+const authState = (overrides: Record<string, unknown> = {}) => ({
+  id: 'usr_1',
+  role: 'DONOR',
+  status: 'ACTIVE',
+  suspendedUntil: null,
+  onboardedAt: null,
+  withdrawalRequestedAt: null,
+  deletedAt: null,
+  ...overrides,
+});
+
+const profile = (overrides: Record<string, unknown> = {}) => ({
+  id: 'usr_1',
+  nickname: '별빛팬',
+  nicknameChangedAt: null,
+  bio: null,
+  language: 'ko',
+  role: 'DONOR',
+  onboardedAt: NOW,
+  profileImage: null,
+  shelter: null,
+  authProviders: [{ provider: 'KAKAO', email: 'fan@example.com', emailVerifiedAt: null }],
+  ...overrides,
+});
+
+const uniqueViolation = () =>
+  new Prisma.PrismaClientKnownRequestError('unique', { code: 'P2002', clientVersion: 'test' });
+
+const expectError = async (promise: Promise<unknown>, code: string) => {
+  const error = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(AppException);
+  expect((error as AppException).error.code).toBe(code);
+};
+
+describe('UsersService', () => {
+  let service: UsersService;
+  const repo = {
+    findAuthState: vi.fn(),
+    findProfile: vi.fn(),
+    findSummaries: vi.fn(),
+    findIdByNickname: vi.fn(),
+    findForNicknameChange: vi.fn(),
+    completeOnboarding: vi.fn(),
+    findOwnedImage: vi.fn(),
+    updateProfile: vi.fn(),
+    requestWithdrawal: vi.fn(),
+    cancelWithdrawal: vi.fn(),
+    hasUnsettledRevenue: vi.fn(),
+  };
+
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        UsersService,
+        { provide: UsersRepository, useValue: repo },
+        { provide: ConfigService, useValue: { get: () => 'cdn.example.com' } },
+      ],
+    }).compile();
+    service = moduleRef.get(UsersService);
+  });
+
+  describe('getAuthState', () => {
+    it('기간이 남은 정지는 suspended', async () => {
+      repo.findAuthState.mockResolvedValue(
+        authState({ status: 'SUSPENDED', suspendedUntil: new Date(NOW.getTime() + DAY_MS) }),
+      );
+      expect((await service.getAuthState('usr_1', NOW))?.suspended).toBe(true);
+    });
+
+    it('기간이 지난 정지는 suspended가 아니다', async () => {
+      repo.findAuthState.mockResolvedValue(
+        authState({ status: 'SUSPENDED', suspendedUntil: new Date(NOW.getTime() - 1) }),
+      );
+      expect((await service.getAuthState('usr_1', NOW))?.suspended).toBe(false);
+    });
+
+    it('탈퇴 요청한 계정은 active가 아니고 withdrawalPending', async () => {
+      repo.findAuthState.mockResolvedValue(authState({ withdrawalRequestedAt: NOW }));
+      const state = await service.getAuthState('usr_1', NOW);
+      expect(state).toMatchObject({ active: false, withdrawalPending: true });
+    });
+  });
+
+  describe('completeOnboarding', () => {
+    const dto = {
+      nickname: ' 별빛팬 ',
+      birthDate: '2008-03-15',
+      agreements: { terms: true, privacy: true, marketing: false },
+    };
+
+    it('닉네임을 정규화해 저장하고 SPONSOR 역할을 돌려준다', async () => {
+      repo.findAuthState.mockResolvedValue(authState());
+      repo.completeOnboarding.mockResolvedValue(true);
+
+      const result = await service.completeOnboarding('usr_1', dto, NOW);
+
+      expect(result).toEqual({ id: 'usr_1', nickname: '별빛팬', roles: ['SPONSOR'] });
+      expect(repo.completeOnboarding).toHaveBeenCalledWith(
+        'usr_1',
+        expect.objectContaining({ nickname: '별빛팬', marketingAgreedAt: null, onboardedAt: NOW }),
+      );
+    });
+
+    it('만 14세 미만이면 UNDER_AGE_14', async () => {
+      await expectError(
+        service.completeOnboarding('usr_1', { ...dto, birthDate: '2012-12-06' }, NOW),
+        'UNDER_AGE_14',
+      );
+    });
+
+    it('만 14세 생일 당일이면 가입할 수 있다', async () => {
+      repo.findAuthState.mockResolvedValue(authState());
+      repo.completeOnboarding.mockResolvedValue(true);
+      await expect(
+        service.completeOnboarding('usr_1', { ...dto, birthDate: '2012-12-05' }, NOW),
+      ).resolves.toBeDefined();
+    });
+
+    it('필수 약관 미동의면 REQUIRED_AGREEMENT', async () => {
+      await expectError(
+        service.completeOnboarding(
+          'usr_1',
+          { ...dto, agreements: { terms: true, privacy: false } },
+          NOW,
+        ),
+        'REQUIRED_AGREEMENT',
+      );
+    });
+
+    it('닉네임 규칙 위반이면 INVALID_NICKNAME', async () => {
+      await expectError(
+        service.completeOnboarding('usr_1', { ...dto, nickname: '운영자' }, NOW),
+        'INVALID_NICKNAME',
+      );
+    });
+
+    it('닉네임 유니크 위반이면 NICKNAME_TAKEN', async () => {
+      repo.findAuthState.mockResolvedValue(authState());
+      repo.completeOnboarding.mockRejectedValue(uniqueViolation());
+      await expectError(service.completeOnboarding('usr_1', dto, NOW), 'NICKNAME_TAKEN');
+    });
+
+    it('이미 입력했으면 ALREADY_ONBOARDED', async () => {
+      repo.findAuthState.mockResolvedValue(authState({ onboardedAt: NOW }));
+      repo.completeOnboarding.mockResolvedValue(false);
+      await expectError(service.completeOnboarding('usr_1', dto, NOW), 'ALREADY_ONBOARDED');
+    });
+  });
+
+  describe('checkNicknameAvailability', () => {
+    it('다른 사람이 쓰면 TAKEN', async () => {
+      repo.findIdByNickname.mockResolvedValue({ id: 'usr_2' });
+      expect(await service.checkNicknameAvailability('usr_1', '별빛팬')).toEqual({
+        available: false,
+        reason: 'TAKEN',
+      });
+    });
+
+    it('내 닉네임이면 사용 가능', async () => {
+      repo.findIdByNickname.mockResolvedValue({ id: 'usr_1' });
+      expect(await service.checkNicknameAvailability('usr_1', '별빛팬')).toEqual({
+        available: true,
+        reason: null,
+      });
+    });
+
+    it('규칙 위반은 조회 없이 이유를 돌려준다', async () => {
+      expect(await service.checkNicknameAvailability('usr_1', '별')).toEqual({
+        available: false,
+        reason: 'INVALID_LENGTH',
+      });
+      expect(repo.findIdByNickname).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateMe', () => {
+    beforeEach(() => {
+      repo.findProfile.mockResolvedValue(profile());
+    });
+
+    it('30일 안에 다시 바꾸면 NICKNAME_CHANGE_LIMIT', async () => {
+      repo.findForNicknameChange.mockResolvedValue({
+        nickname: '별빛팬',
+        nicknameChangedAt: new Date(NOW.getTime() - 29 * DAY_MS),
+      });
+      await expectError(
+        service.updateMe('usr_1', { nickname: '새닉네임' }, NOW),
+        'NICKNAME_CHANGE_LIMIT',
+      );
+    });
+
+    it('30일이 지나면 바꾸고 변경 시각을 남긴다', async () => {
+      repo.findForNicknameChange.mockResolvedValue({
+        nickname: '별빛팬',
+        nicknameChangedAt: new Date(NOW.getTime() - 30 * DAY_MS),
+      });
+      await service.updateMe('usr_1', { nickname: '새닉네임' }, NOW);
+      expect(repo.updateProfile).toHaveBeenCalledWith('usr_1', {
+        nickname: '새닉네임',
+        nicknameChangedAt: NOW,
+      });
+    });
+
+    it('같은 닉네임이면 변경 제한에 걸리지 않고 저장하지 않는다', async () => {
+      repo.findForNicknameChange.mockResolvedValue({ nickname: '별빛팬', nicknameChangedAt: NOW });
+      await service.updateMe('usr_1', { nickname: '별빛팬' }, NOW);
+      expect(repo.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('한 줄 소개가 50자를 넘으면 BIO_TOO_LONG', async () => {
+      await expectError(service.updateMe('usr_1', { bio: 'a'.repeat(51) }, NOW), 'BIO_TOO_LONG');
+    });
+
+    it('내 이미지가 아니면 MEDIA_NOT_FOUND', async () => {
+      repo.findOwnedImage.mockResolvedValue(null);
+      await expectError(
+        service.updateMe('usr_1', { profileImageMediaId: 'med_1' }, NOW),
+        'MEDIA_NOT_FOUND',
+      );
+    });
+
+    it('응답은 CDN URL과 인증된 로그인 수단을 담는다', async () => {
+      repo.findProfile.mockResolvedValue(
+        profile({
+          profileImage: { storageKey: 'profile/a.jpg' },
+          authProviders: [
+            { provider: 'KAKAO', email: 'fan@kakao.com', emailVerifiedAt: null },
+            { provider: 'EMAIL', email: 'fan@example.com', emailVerifiedAt: null },
+          ],
+        }),
+      );
+      const me = await service.updateMe('usr_1', {}, NOW);
+      expect(me.profileImageUrl).toBe('https://cdn.example.com/profile/a.jpg');
+      expect(me.authProviders).toEqual([{ provider: 'kakao', email: 'fan@kakao.com' }]);
+      expect(me.email).toBe('fan@kakao.com');
+    });
+  });
+
+  describe('requestWithdrawal', () => {
+    it('30일 뒤로 탈퇴를 예약한다', async () => {
+      repo.findAuthState.mockResolvedValue(authState());
+      const result = await service.requestWithdrawal('usr_1', { reason: ' 그냥 ' }, NOW);
+      const scheduledAt = new Date(NOW.getTime() + 30 * DAY_MS);
+      expect(result).toEqual({ deleteScheduledAt: scheduledAt });
+      expect(repo.requestWithdrawal).toHaveBeenCalledWith('usr_1', NOW, scheduledAt, '그냥');
+    });
+
+    it('보호소에 미지급 정산금이 있으면 UNSETTLED_REVENUE', async () => {
+      repo.findAuthState.mockResolvedValue(authState({ role: 'SHELTER' }));
+      repo.hasUnsettledRevenue.mockResolvedValue(true);
+      await expectError(service.requestWithdrawal('usr_1', {}, NOW), 'UNSETTLED_REVENUE');
+      expect(repo.requestWithdrawal).not.toHaveBeenCalled();
+    });
+  });
+});
