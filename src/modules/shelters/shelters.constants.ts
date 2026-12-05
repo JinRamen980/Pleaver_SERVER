@@ -84,3 +84,7 @@ export const CONSULTATION_HOURS_MAX_LENGTH = 200;
 export const REGION_MAX_LENGTH = 30;
 export const NOTICE_TITLE_MAX_LENGTH = 100;
 export const NOTICE_BODY_MAX_LENGTH = 5000;
+
+/** 보호소 목록 정렬 */
+export const SHELTER_SORTS = ['URGENT', 'SPONSORS', 'NAME'] as const;
+export type ShelterSort = (typeof SHELTER_SORTS)[number];
