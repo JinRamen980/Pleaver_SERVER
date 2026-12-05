@@ -9,6 +9,7 @@ import { RedisModule } from './infra/redis/redis.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { DevicesModule } from './modules/devices/devices.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { IdentityVerificationsModule } from './modules/identity-verifications/identity-verifications.module.js';
 import { InquiriesModule } from './modules/inquiries/inquiries.module.js';
 import { MediaModule } from './modules/media/media.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
@@ -34,6 +35,7 @@ import { UsersModule } from './modules/users/users.module.js';
     DevicesModule,
     NotificationsModule,
     InquiriesModule,
+    IdentityVerificationsModule,
     SheltersModule,
   ],
 })
