@@ -82,8 +82,10 @@ export class AuthService {
   }
 
   /**
-   * 이메일 회원가입: 인증 메일 발송 (링크 24시간). 인증 전 가입을 다시 하면 비밀번호를 바꾸고
-   * 메일을 다시 보낸다 (이전 링크는 무효).
+   * 이메일 회원가입: 인증 메일 발송 (링크 24시간). 인증 전 가입을 다시 하면 메일만 다시 보낸다
+   * (이전 링크는 무효). 이메일 소유를 증명하기 전에 받은 비밀번호로 기존 비밀번호를 바꾸면
+   * 남이 바꿔 둔 비밀번호가 피해자의 인증으로 확정되므로 비밀번호는 그대로 둔다.
+   * 비밀번호를 잊었으면 비밀번호 재설정(메일 소유 확인)을 쓴다.
    */
   async signupWithEmail(dto: EmailSignupDto, now = new Date()): Promise<EmailSignupResponseDto> {
     if (!isStrongPassword(dto.password)) throw new AppException(ErrorCode.WEAK_PASSWORD);
@@ -96,10 +98,6 @@ export class AuthService {
         throw new AppException(ErrorCode.EMAIL_ALREADY_EXISTS);
       }
       userId = existing.userId;
-      await this.authRepository.updatePasswordHash(
-        existing.id,
-        await this.passwordHasher.hash(dto.password),
-      );
     } else {
       if (await this.authRepository.findProviderByEmail(email)) {
         throw new AppException(ErrorCode.EMAIL_LINKED_OTHER_PROVIDER);

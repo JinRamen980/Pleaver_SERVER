@@ -102,10 +102,6 @@ export class AuthRepository {
     await this.prisma.authProvider.create({ data: { ...provider, userId } });
   }
 
-  async updatePasswordHash(providerId: string, passwordHash: string): Promise<void> {
-    await this.prisma.authProvider.update({ where: { id: providerId }, data: { passwordHash } });
-  }
-
   async touchProvider(providerId: string, at: Date): Promise<void> {
     await this.prisma.authProvider.update({ where: { id: providerId }, data: { lastUsedAt: at } });
   }

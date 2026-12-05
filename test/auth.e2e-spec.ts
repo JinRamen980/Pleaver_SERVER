@@ -213,6 +213,22 @@ describe('인증 · 회원 (e2e)', () => {
     expect(exists.body.code).toBe('EMAIL_ALREADY_EXISTS');
   });
 
+  it('인증 전 재가입으로는 비밀번호를 바꿀 수 없다 (계정 선점 탈취 방지)', async () => {
+    const email = 'victim@example.com';
+    await http().post('/auth/email/signup').send({ email, password: 'V1ctim@pw' }).expect(201);
+    // 공격자가 같은 이메일로 다른 비밀번호를 넣어 다시 가입
+    await http().post('/auth/email/signup').send({ email, password: 'Att@cker1' }).expect(201);
+
+    // 피해자는 가장 최근 메일의 링크로 인증한다
+    await http()
+      .post('/auth/email/verify')
+      .send({ token: lastMail('verify', email) })
+      .expect(200);
+
+    await http().post('/auth/email/login').send({ email, password: 'Att@cker1' }).expect(401);
+    await http().post('/auth/email/login').send({ email, password: 'V1ctim@pw' }).expect(200);
+  });
+
   it('토큰 재발급: Rotation, 이미 쓴 토큰이 오면 모든 세션 폐기', async () => {
     const login = await http()
       .post('/auth/email/login')

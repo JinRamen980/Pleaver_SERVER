@@ -87,10 +87,6 @@ export const createAuthRepositoryFake = (store: InMemoryStore) => ({
   },
   createProvider: (userId: string, provider: NewAuthProvider) =>
     createProvider(store, userId, provider),
-  updatePasswordHash: (providerId: string, passwordHash: string) => {
-    store.providers.find((p) => p.id === providerId)!.passwordHash = passwordHash;
-    return Promise.resolve();
-  },
   touchProvider: () => Promise.resolve(),
   deleteProvider: (providerId: string) => {
     store.providers = store.providers.filter((p) => p.id !== providerId);

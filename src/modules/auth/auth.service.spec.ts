@@ -53,7 +53,6 @@ describe('AuthService', () => {
     findProvidersOfUser: vi.fn(),
     findProviderByEmail: vi.fn(),
     createUserWithProvider: vi.fn(),
-    updatePasswordHash: vi.fn(),
     touchProvider: vi.fn(),
     findRefreshToken: vi.fn(),
     rotateRefreshToken: vi.fn(),
@@ -212,14 +211,21 @@ describe('AuthService', () => {
       await expectError(service.signupWithEmail(dto, NOW), 'EMAIL_ALREADY_EXISTS');
     });
 
-    it('인증 전 가입이면 비밀번호를 바꾸고 메일을 다시 보낸다', async () => {
+    it('인증 전 가입이면 비밀번호는 그대로 두고 인증 메일만 다시 보낸다 (선점 탈취 방지)', async () => {
       repo.findProvider.mockResolvedValue(emailProvider({ emailVerifiedAt: null }));
       repo.findProvidersOfUser.mockResolvedValue([emailProvider({ emailVerifiedAt: null })]);
       users.isOnboarded.mockResolvedValue(false);
 
-      await service.signupWithEmail(dto, NOW);
-      expect(repo.updatePasswordHash).toHaveBeenCalledWith('aup_1', 'new-hash');
-      expect(mail.sendEmailVerification).toHaveBeenCalled();
+      expect(await service.signupWithEmail(dto, NOW)).toEqual({ verificationSent: true });
+      expect(hasher.hash).not.toHaveBeenCalled();
+      expect(repo.createUserWithProvider).not.toHaveBeenCalled();
+      expect(repo.createAuthToken).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'usr_1', purpose: 'EMAIL_VERIFICATION' }),
+      );
+      expect(mail.sendEmailVerification).toHaveBeenCalledWith(
+        'fan@example.com',
+        expect.any(String),
+      );
     });
 
     it('다른 수단에 연결 중인(인증 전) 이메일이면 EMAIL_ALREADY_EXISTS', async () => {
@@ -229,7 +235,7 @@ describe('AuthService', () => {
         { id: 'aup_2', provider: 'KAKAO' },
       ]);
       await expectError(service.signupWithEmail(dto, NOW), 'EMAIL_ALREADY_EXISTS');
-      expect(repo.updatePasswordHash).not.toHaveBeenCalled();
+      expect(mail.sendEmailVerification).not.toHaveBeenCalled();
     });
 
     it('소셜 계정이 같은 이메일을 쓰면 EMAIL_LINKED_OTHER_PROVIDER', async () => {
