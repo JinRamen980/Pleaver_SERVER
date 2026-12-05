@@ -1,0 +1,394 @@
+import { type INestApplication, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { App } from 'supertest/types.js';
+import { AppException } from '../src/common/exceptions/app.exception.js';
+import { ErrorCode } from '../src/common/exceptions/error-code.js';
+import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter.js';
+import { envSchema } from '../src/config/env.validation.js';
+import { OAuthService } from '../src/infra/oauth/oauth.service.js';
+import type { OAuthCredentials, OAuthProviderName } from '../src/infra/oauth/oauth.types.js';
+import { AuthMailService } from '../src/modules/auth/auth-mail.service.js';
+import { AuthModule } from '../src/modules/auth/auth.module.js';
+import { AuthRepository } from '../src/modules/auth/auth.repository.js';
+import { LoginAttemptLimiter } from '../src/modules/auth/login-attempt.limiter.js';
+import { UsersRepository } from '../src/modules/users/users.repository.js';
+import {
+  createAuthRepositoryFake,
+  createUsersRepositoryFake,
+  InMemoryLoginAttemptLimiter,
+  InMemoryStore,
+} from './support/in-memory-auth.js';
+
+/** 소셜 수단 대신: idToken "{provider}:{sub}:{email}" 형식을 그대로 프로필로 쓴다 */
+const fakeOAuth = {
+  verify: (provider: OAuthProviderName, credentials: OAuthCredentials) => {
+    const [tokenProvider, sub, email] = (credentials.idToken ?? credentials.code ?? '').split(':');
+    if (tokenProvider !== provider || !sub) {
+      return Promise.reject(new AppException(ErrorCode.INVALID_PROVIDER_TOKEN));
+    }
+    return Promise.resolve({ providerUserId: sub, email: email || null, emailVerified: !!email });
+  },
+};
+
+/** 인증 · 회원 흐름 (DB · Redis · 메일 · 소셜 수단 없이 실행) */
+describe('인증 · 회원 (e2e)', () => {
+  let app: INestApplication<App>;
+  let store: InMemoryStore;
+  const mails: { kind: 'verify' | 'reset'; to: string; token: string }[] = [];
+
+  const http = () => request(app.getHttpServer());
+  const lastMail = (kind: 'verify' | 'reset', to: string) =>
+    mails.filter((mail) => mail.kind === kind && mail.to === to).at(-1)!.token;
+
+  const onboard = (accessToken: string, nickname: string) =>
+    http()
+      .post('/users/me/onboarding')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ nickname, birthDate: '2000-01-01', agreements: { terms: true, privacy: true } });
+
+  const signupAndVerify = async (email: string, password = 'P@ssw0rd!') => {
+    await http().post('/auth/email/signup').send({ email, password }).expect(201);
+    const res = await http()
+      .post('/auth/email/verify')
+      .send({ token: lastMail('verify', email) })
+      .expect(200);
+    return res.body as { accessToken: string; refreshToken: string; isNewUser: boolean };
+  };
+
+  beforeAll(async () => {
+    store = new InMemoryStore();
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, validationSchema: envSchema }),
+        AuthModule,
+      ],
+    })
+      .overrideProvider(AuthRepository)
+      .useValue(createAuthRepositoryFake(store))
+      .overrideProvider(UsersRepository)
+      .useValue(createUsersRepositoryFake(store))
+      .overrideProvider(LoginAttemptLimiter)
+      .useValue(new InMemoryLoginAttemptLimiter())
+      .overrideProvider(OAuthService)
+      .useValue(fakeOAuth)
+      .overrideProvider(AuthMailService)
+      .useValue({
+        sendEmailVerification: (to: string, token: string) => {
+          mails.push({ kind: 'verify', to, token });
+          return Promise.resolve();
+        },
+        sendPasswordReset: (to: string, token: string) => {
+          mails.push({ kind: 'reset', to, token });
+          return Promise.resolve();
+        },
+      })
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    // main.ts와 같은 검증 파이프
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+        exceptionFactory: () => new AppException(ErrorCode.INVALID_INPUT),
+      }),
+    );
+    app.useGlobalFilters(new AllExceptionsFilter());
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('이메일 가입 → 인증 → 가입 정보 입력 → 내 정보', async () => {
+    const tokens = await signupAndVerify('fan@example.com');
+    expect(tokens).toMatchObject({ expiresIn: 1800, isNewUser: true });
+    expect(tokens.refreshToken).toMatch(/^rt_/);
+    const auth = `Bearer ${tokens.accessToken}`;
+
+    // 가입 정보 입력 전: 허용한 API만
+    const before = await http().get('/users/me').set('Authorization', auth).expect(200);
+    expect(before.body).toMatchObject({ nickname: null, onboarded: false });
+    const blocked = await http()
+      .patch('/users/me')
+      .set('Authorization', auth)
+      .send({ bio: '안녕' })
+      .expect(403);
+    expect(blocked.body.code).toBe('ONBOARDING_REQUIRED');
+
+    const onboarded = await onboard(tokens.accessToken, '별빛팬').expect(200);
+    expect(onboarded.body).toEqual({
+      id: expect.stringMatching(/^usr_/),
+      nickname: '별빛팬',
+      roles: ['SPONSOR'],
+    });
+
+    await http()
+      .patch('/users/me')
+      .set('Authorization', auth)
+      .send({ bio: '오늘도 화이팅', language: 'en' })
+      .expect(200);
+    const me = await http().get('/users/me').set('Authorization', auth).expect(200);
+    expect(me.body).toMatchObject({
+      nickname: '별빛팬',
+      bio: '오늘도 화이팅',
+      language: 'en',
+      email: 'fan@example.com',
+      roles: ['SPONSOR'],
+      shelterId: null,
+      authProviders: [{ provider: 'email', email: 'fan@example.com' }],
+      onboarded: true,
+      nicknameChangeableAt: null,
+    });
+  });
+
+  it('가입 정보 입력 규칙: 닉네임 중복 · 만 14세 미만', async () => {
+    const tokens = await signupAndVerify('young@example.com');
+    const taken = await onboard(tokens.accessToken, '별빛팬').expect(409);
+    expect(taken.body.code).toBe('NICKNAME_TAKEN');
+
+    const availability = await http()
+      .get('/users/nickname-availability')
+      .query({ nickname: '별빛팬' })
+      .set('Authorization', `Bearer ${tokens.accessToken}`)
+      .expect(200);
+    expect(availability.body).toEqual({ available: false, reason: 'TAKEN' });
+
+    const young = await http()
+      .post('/users/me/onboarding')
+      .set('Authorization', `Bearer ${tokens.accessToken}`)
+      .send({
+        nickname: '어린이',
+        birthDate: `${new Date().getFullYear() - 10}-01-01`,
+        agreements: { terms: true, privacy: true },
+      })
+      .expect(403);
+    expect(young.body.code).toBe('UNDER_AGE_14');
+  });
+
+  it('이메일 로그인: 인증 전 403, 5회 실패하면 429', async () => {
+    await http()
+      .post('/auth/email/signup')
+      .send({ email: 'wait@example.com', password: 'P@ssw0rd!' })
+      .expect(201);
+    const notVerified = await http()
+      .post('/auth/email/login')
+      .send({ email: 'wait@example.com', password: 'P@ssw0rd!' })
+      .expect(403);
+    expect(notVerified.body.code).toBe('EMAIL_NOT_VERIFIED');
+
+    for (let i = 0; i < 4; i += 1) {
+      const res = await http()
+        .post('/auth/email/login')
+        .send({ email: 'wait@example.com', password: 'Wr0ng!pass' })
+        .expect(401);
+      expect(res.body.code).toBe('INVALID_CREDENTIALS');
+    }
+    await http()
+      .post('/auth/email/login')
+      .send({ email: 'wait@example.com', password: 'Wr0ng!pass' })
+      .expect(429);
+    const locked = await http()
+      .post('/auth/email/login')
+      .send({ email: 'wait@example.com', password: 'P@ssw0rd!' })
+      .expect(429);
+    expect(locked.body.code).toBe('TOO_MANY_ATTEMPTS');
+  });
+
+  it('가입 규칙: 약한 비밀번호 400, 가입된 이메일 409', async () => {
+    const weak = await http()
+      .post('/auth/email/signup')
+      .send({ email: 'weak@example.com', password: 'password' })
+      .expect(400);
+    expect(weak.body.code).toBe('WEAK_PASSWORD');
+
+    const exists = await http()
+      .post('/auth/email/signup')
+      .send({ email: 'FAN@example.com', password: 'P@ssw0rd!' })
+      .expect(409);
+    expect(exists.body.code).toBe('EMAIL_ALREADY_EXISTS');
+  });
+
+  it('토큰 재발급: Rotation, 이미 쓴 토큰이 오면 모든 세션 폐기', async () => {
+    const login = await http()
+      .post('/auth/email/login')
+      .send({ email: 'fan@example.com', password: 'P@ssw0rd!' })
+      .expect(200);
+    expect(login.body.isNewUser).toBe(false);
+    const first = login.body.refreshToken as string;
+
+    const refreshed = await http()
+      .post('/auth/token/refresh')
+      .send({ refreshToken: first })
+      .expect(200);
+    expect(refreshed.body.refreshToken).not.toBe(first);
+    expect(refreshed.body).not.toHaveProperty('isNewUser');
+
+    const reused = await http()
+      .post('/auth/token/refresh')
+      .send({ refreshToken: first })
+      .expect(401);
+    expect(reused.body.code).toBe('REFRESH_TOKEN_REUSED');
+
+    // 탈취 의심으로 세션이 폐기돼 새 토큰도 못 쓴다
+    const revoked = await http()
+      .post('/auth/token/refresh')
+      .send({ refreshToken: refreshed.body.refreshToken })
+      .expect(401);
+    expect(revoked.body.code).toBe('INVALID_REFRESH_TOKEN');
+  });
+
+  it('로그아웃하면 Refresh Token을 더 쓸 수 없다', async () => {
+    const login = await http()
+      .post('/auth/email/login')
+      .send({ email: 'fan@example.com', password: 'P@ssw0rd!' })
+      .expect(200);
+    await http()
+      .post('/auth/logout')
+      .set('Authorization', `Bearer ${login.body.accessToken}`)
+      .send({ refreshToken: login.body.refreshToken })
+      .expect(204);
+    await http()
+      .post('/auth/token/refresh')
+      .send({ refreshToken: login.body.refreshToken })
+      .expect(401);
+  });
+
+  it('비밀번호 재설정: 기존 세션 폐기, 새 비밀번호로 로그인', async () => {
+    const login = await http()
+      .post('/auth/email/login')
+      .send({ email: 'fan@example.com', password: 'P@ssw0rd!' })
+      .expect(200);
+
+    await http()
+      .post('/auth/password/reset-request')
+      .send({ email: 'nobody@example.com' })
+      .expect(204);
+    await http()
+      .post('/auth/password/reset-request')
+      .send({ email: 'fan@example.com' })
+      .expect(204);
+    await http()
+      .post('/auth/password/reset')
+      .send({ token: lastMail('reset', 'fan@example.com'), newPassword: 'N3wP@ss!' })
+      .expect(204);
+
+    await http()
+      .post('/auth/token/refresh')
+      .send({ refreshToken: login.body.refreshToken })
+      .expect(401);
+    await http()
+      .post('/auth/email/login')
+      .send({ email: 'fan@example.com', password: 'P@ssw0rd!' })
+      .expect(401);
+    await http()
+      .post('/auth/email/login')
+      .send({ email: 'fan@example.com', password: 'N3wP@ss!' })
+      .expect(200);
+
+    const reused = await http()
+      .post('/auth/password/reset')
+      .send({ token: lastMail('reset', 'fan@example.com'), newPassword: 'N3wP@ss!2' })
+      .expect(400);
+    expect(reused.body.code).toBe('INVALID_TOKEN');
+  });
+
+  it('소셜 로그인: 처음이면 가입, 같은 이메일이 다른 수단에 있으면 409', async () => {
+    const first = await http()
+      .post('/auth/oauth/kakao')
+      .send({ code: 'kakao:k-1:', redirectUri: 'http://localhost:5173/callback' })
+      .expect(200);
+    expect(first.body.isNewUser).toBe(true);
+
+    const again = await http()
+      .post('/auth/oauth/kakao')
+      .send({ idToken: 'kakao:k-1:' })
+      .expect(200);
+    expect(again.body.isNewUser).toBe(true); // 아직 가입 정보 입력 전
+
+    const conflict = await http()
+      .post('/auth/oauth/google')
+      .send({ idToken: 'google:g-1:fan@example.com' })
+      .expect(409);
+    expect(conflict.body.code).toBe('EMAIL_LINKED_OTHER_PROVIDER');
+
+    const invalid = await http()
+      .post('/auth/oauth/apple')
+      .send({ idToken: 'google:g-1:' })
+      .expect(401);
+    expect(invalid.body.code).toBe('INVALID_PROVIDER_TOKEN');
+
+    await http().post('/auth/oauth/line').send({ idToken: 'x' }).expect(400);
+  });
+
+  it('로그인 수단 연결 · 해제 (마지막 수단은 해제 불가)', async () => {
+    const login = await http()
+      .post('/auth/oauth/naver')
+      .send({ code: 'naver:n-1:', state: 'state' })
+      .expect(200);
+    await onboard(login.body.accessToken, '네이버팬').expect(200);
+    const auth = `Bearer ${login.body.accessToken}`;
+
+    const last = await http()
+      .delete('/users/me/auth-providers/naver')
+      .set('Authorization', auth)
+      .expect(400);
+    expect(last.body.code).toBe('LAST_PROVIDER');
+
+    const taken = await http()
+      .post('/users/me/auth-providers/kakao')
+      .set('Authorization', auth)
+      .send({ idToken: 'kakao:k-1:' })
+      .expect(409);
+    expect(taken.body.code).toBe('PROVIDER_ALREADY_LINKED');
+
+    await http()
+      .post('/users/me/auth-providers/apple')
+      .set('Authorization', auth)
+      .send({ idToken: 'apple:a-1:hidden@privaterelay.appleid.com' })
+      .expect(204);
+    await http().delete('/users/me/auth-providers/naver').set('Authorization', auth).expect(204);
+
+    const me = await http().get('/users/me').set('Authorization', auth).expect(200);
+    expect(me.body.authProviders).toEqual([
+      { provider: 'apple', email: 'hidden@privaterelay.appleid.com' },
+    ]);
+  });
+
+  it('탈퇴하면 토큰을 쓸 수 없고, 유예 중 다시 로그인하면 취소된다', async () => {
+    const login = await http()
+      .post('/auth/oauth/apple')
+      .send({ idToken: 'apple:a-1:' })
+      .expect(200);
+    const auth = `Bearer ${login.body.accessToken}`;
+
+    const withdrawal = await http()
+      .delete('/users/me')
+      .set('Authorization', auth)
+      .send({ reason: '잠시 쉬어요' })
+      .expect(202);
+    expect(new Date(withdrawal.body.deleteScheduledAt).getTime()).toBeGreaterThan(
+      Date.now() + 29 * 86_400_000,
+    );
+
+    await http().get('/users/me').set('Authorization', auth).expect(401);
+    await http()
+      .post('/auth/token/refresh')
+      .send({ refreshToken: login.body.refreshToken })
+      .expect(401);
+
+    const again = await http()
+      .post('/auth/oauth/apple')
+      .send({ idToken: 'apple:a-1:' })
+      .expect(200);
+    expect(again.body.isNewUser).toBe(false);
+    await http()
+      .get('/users/me')
+      .set('Authorization', `Bearer ${again.body.accessToken}`)
+      .expect(200);
+  });
+});
