@@ -13,6 +13,7 @@ import { AuthMailService } from '../src/modules/auth/auth-mail.service.js';
 import { AuthModule } from '../src/modules/auth/auth.module.js';
 import { AuthRepository } from '../src/modules/auth/auth.repository.js';
 import { LoginAttemptLimiter } from '../src/modules/auth/login-attempt.limiter.js';
+import { DevicesRepository } from '../src/modules/devices/devices.repository.js';
 import { MediaRepository } from '../src/modules/media/media.repository.js';
 import { UsersRepository } from '../src/modules/users/users.repository.js';
 import {
@@ -70,6 +71,8 @@ describe('인증 · 회원 (e2e)', () => {
       .useValue(createAuthRepositoryFake(store))
       .overrideProvider(UsersRepository)
       .useValue(createUsersRepositoryFake(store))
+      .overrideProvider(DevicesRepository)
+      .useValue({})
       .overrideProvider(MediaRepository)
       .useValue({ findOwned: () => Promise.resolve([]), markAttached: () => Promise.resolve() })
       .overrideProvider(LoginAttemptLimiter)

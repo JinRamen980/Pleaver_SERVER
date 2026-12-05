@@ -8,6 +8,7 @@ import { isUniqueViolation } from '../../common/utils/prisma-error.js';
 import type { AuthProviderType } from '../../generated/prisma/client.js';
 import { OAuthService } from '../../infra/oauth/oauth.service.js';
 import type { OAuthCredentials, OAuthProviderName } from '../../infra/oauth/oauth.types.js';
+import { DevicesService } from '../devices/devices.service.js';
 import { UsersService } from '../users/users.service.js';
 import { AuthMailService } from './auth-mail.service.js';
 import {
@@ -44,6 +45,7 @@ export class AuthService {
     private readonly passwordHasher: PasswordHasher,
     private readonly loginAttemptLimiter: LoginAttemptLimiter,
     private readonly authMailService: AuthMailService,
+    private readonly devicesService: DevicesService,
   ) {}
 
   /** 소셜 로그인. 처음 보는 계정이면 가입시키고, 같은 이메일이 다른 수단으로 가입돼 있으면 409 */
@@ -222,7 +224,7 @@ export class AuthService {
 
     const state = await this.usersService.getAuthState(userId, now);
     if (!state?.active || state.suspended) {
-      await this.authRepository.revokeSession(token.sessionId, now);
+      await this.endSession(token.sessionId, now);
       throw new AppException(
         state?.suspended ? ErrorCode.ACCOUNT_SUSPENDED : ErrorCode.INVALID_REFRESH_TOKEN,
       );
@@ -244,7 +246,13 @@ export class AuthService {
   async logout(user: AuthUser, rawToken: string, now = new Date()): Promise<void> {
     const token = await this.authRepository.findRefreshToken(hashToken(rawToken));
     if (!token || token.session.userId !== user.id || token.session.revokedAt) return;
-    await this.authRepository.revokeSession(token.sessionId, now);
+    await this.endSession(token.sessionId, now);
+  }
+
+  /** 세션 폐기 + 그 세션 기기의 푸시 토큰 삭제 */
+  private async endSession(sessionId: string, now: Date): Promise<void> {
+    const { deviceId } = await this.authRepository.revokeSession(sessionId, now);
+    if (deviceId) await this.devicesService.remove(deviceId);
   }
 
   /** 로그인 확정: 사용자 상태 확인 → (유예 중이면) 탈퇴 취소 → 세션 발급 */

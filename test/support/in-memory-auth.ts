@@ -119,7 +119,7 @@ export const createAuthRepositoryFake = (store: InMemoryStore) => ({
   },
   revokeSession: (sessionId: string, at: Date) => {
     store.sessions.get(sessionId)!.revokedAt = at;
-    return Promise.resolve();
+    return Promise.resolve({ deviceId: null });
   },
   revokeAllSessions: (userId: string, at: Date) => {
     revokeAll(store, userId, at);
