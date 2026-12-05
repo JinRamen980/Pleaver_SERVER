@@ -9,6 +9,7 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { DevicesModule } from './modules/devices/devices.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { MediaModule } from './modules/media/media.module.js';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
@@ -27,6 +28,7 @@ import { UsersModule } from './modules/users/users.module.js';
     UsersModule,
     MediaModule,
     DevicesModule,
+    NotificationsModule,
   ],
 })
 export class AppModule {}
