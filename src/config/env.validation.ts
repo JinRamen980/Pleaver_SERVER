@@ -55,6 +55,18 @@ export const envSchema = z.object({
 
   SENTRY_DSN: z.string().optional(),
 
+  /**
+   * 민감 정보(계좌번호·빌링키) 암호화 키. base64로 인코딩한 32바이트 (openssl rand -base64 32).
+   * 없으면 서버는 뜨지만 암호화가 필요한 기능(입점 신청 정산 계좌 등)이 실패한다
+   */
+  DATA_ENCRYPTION_KEY: z
+    .string()
+    .refine(
+      (value) => Buffer.from(value, 'base64').length === 32,
+      'DATA_ENCRYPTION_KEY는 base64로 인코딩한 32바이트여야 합니다.',
+    )
+    .optional(),
+
   AWS_REGION: z.string().default('ap-northeast-2'),
   AWS_S3_BUCKET: z.string().optional(),
   AWS_CLOUDFRONT_DOMAIN: z.string().optional(),
