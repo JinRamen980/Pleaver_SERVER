@@ -1,7 +1,9 @@
 // Prisma 스키마 — https://pris.ly/d/prisma-schema
 // 규칙: 모델은 PascalCase 단수, 테이블·컬럼은 snake_case(@@map / @map), 테이블명은 복수형
 //      ID는 문자열(접두사 + ULID, 예: usr_01J...), 시간은 Timestamptz(UTC), 금액은 Int(원 단위)
-// 원본: 노션 ERD(초안). enum 값 중 ERD에 없는 것은 초안이며 기능명세서 확정 시 맞춘다.
+// 원본: 노션 기능명세서·API명세서 + 피그마 보완 사항. 웹 서비스라 정기 후원은 PortOne 빌링키 결제, 라이브는 LiveKit.
+//      URL은 저장하지 않고 media.storage_key 등 객체 키로 만든다. 개수·일수는 가능하면 집계로 계산한다.
+//      이모티콘·번역·입양 지원금은 아직 범위 밖이라 초안 그대로 둔다.
 
 generator client {
   provider               = "prisma-client"
@@ -17,6 +19,85 @@ datasource db {
 }
 
 // ─────────────────────────────────────────────
+// 공통 (미디어)
+// ─────────────────────────────────────────────
+
+enum MediaPurpose {
+  PROFILE // 프로필·채널 이미지
+  MESSAGE // 채팅 메시지
+  POST // 게시물·동물 사진
+  EMOTICON // 이모티콘
+  THUMBNAIL // 썸네일
+  DOCUMENT // 입점 증빙 서류 (운영자만 서명 URL로 열람)
+}
+
+enum MediaType {
+  IMAGE
+  VIDEO
+  AUDIO
+  DOCUMENT
+}
+
+enum MediaStatus {
+  PENDING // 업로드 URL 발급 (24시간 안에 쓰지 않으면 삭제)
+  ATTACHED // 다른 리소스에 연결됨
+  DELETED // 삭제됨
+}
+
+/// 업로드 파일. Presigned URL로 스토리지에 직접 올리고 mediaId를 다른 API에 전달. URL은 storage_key로 만든다
+model Media {
+  id           String       @id // med_
+  ownerUserId  String       @map("owner_user_id")
+  purpose      MediaPurpose
+  type         MediaType
+  contentType  String       @map("content_type") // MIME (image/jpeg 등)
+  size         Int // 바이트 (최대 500MB)
+  storageKey   String       @unique @map("storage_key") // 스토리지 객체 키
+  status       MediaStatus  @default(PENDING)
+  width        Int?
+  height       Int?
+  durationMs   Int?         @map("duration_ms") // 영상·음성 길이
+  thumbnailKey String?      @map("thumbnail_key") // 영상 썸네일 객체 키 (서버 생성)
+  attachedAt   DateTime?    @map("attached_at") @db.Timestamptz(3)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  owner User @relation("MediaOwner", fields: [ownerUserId], references: [id])
+
+  userProfiles                 User[]                           @relation("UserProfileImage")
+  shelterProfiles              Shelter[]                        @relation("ShelterProfileImage")
+  shelterBanners               Shelter[]                        @relation("ShelterBannerImage")
+  shelterApplicationProfiles   ShelterApplication[]             @relation("ShelterApplicationProfileImage")
+  shelterApplicationDocuments  ShelterApplicationDocument[]
+  animalMedia                  AnimalMedia[]
+  adoptionApplicationDocuments AdoptionApplicationDocument[]
+  adoptionContracts            Adoption[]                       @relation("AdoptionContract")
+  settlementAccountDocuments   SettlementAccountChangeRequest[] @relation("SettlementAccountDocument")
+  fundUsageReportMedia         FundUsageReportMedia[]
+  messageMedia                 MessageMedia[]
+  replyMedia                   ReplyMedia[]
+  postMedia                    PostMedia[]
+  liveThumbnails               Live[]                           @relation("LiveThumbnail")
+
+  @@index([ownerUserId])
+  @@index([status, createdAt]) // 미사용 파일 정리
+  @@map("media")
+}
+
+/// 해시태그 (메시지·커뮤니티 글·라이브 공통, 본문에서 추출). name은 # 없이 소문자 정규화
+model Hashtag {
+  id        String   @id // htg_
+  name      String   @unique
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  messages MessageHashtag[]
+  posts    PostHashtag[]
+  lives    LiveHashtag[]
+
+  @@map("hashtags")
+}
+
+// ─────────────────────────────────────────────
 // 회원·보호소
 // ─────────────────────────────────────────────
 
@@ -26,129 +107,437 @@ enum Role {
   ADMIN // 운영자
 }
 
-enum SocialProvider {
-  KAKAO
-  APPLE
+/// 로그인 수단. EMAIL은 이메일+비밀번호
+enum AuthProviderType {
   GOOGLE
+  KAKAO
+  NAVER
+  APPLE
+  EMAIL
+}
+
+enum UserStatus {
+  ACTIVE // 정상
+  SUSPENDED // 기간 정지 (suspended_until까지)
+  BANNED // 영구 정지
+}
+
+enum AuthTokenPurpose {
+  EMAIL_VERIFICATION // 이메일 인증 (24시간, ev_)
+  PASSWORD_RESET // 비밀번호 재설정 (30분, pr_)
 }
 
 enum ShelterOperationType {
-  PERSONAL // 개인 보호소
-  ORGANIZATION // 단체·법인
-  PUBLIC // 지자체·위탁
+  PUBLIC_CENTER // 지자체 동물보호센터
+  PRIVATE // 민간 보호소
 }
 
+/// 입점 심사: 대기 → 검토 중 → 승인 / 반려 / 보완 요청 (보완 제출 시 다시 PENDING)
 enum ShelterApplicationStatus {
-  PENDING
-  APPROVED
-  REJECTED
+  PENDING // 대기
+  REVIEWING // 검토 중
+  APPROVED // 승인
+  REJECTED // 반려
+  NEEDS_REVISION // 보완 요청
+  SITE_CHECK // 현장 확인
+}
+
+/// 입점 증빙 서류 종류
+enum ShelterDocumentType {
+  DESIGNATION_CERTIFICATE // 동물보호센터 지정서
+  BUSINESS_REGISTRATION // 사업자등록증
+  NONPROFIT_NUMBER_CERTIFICATE // 고유번호증
+  BANKBOOK // 정산 계좌 통장 사본
+  ETC
+}
+
+/// 운영자가 매기는 보호소 운영 상태
+enum ShelterAdminStatus {
+  NORMAL
+  WARNED // 경고
+  SUSPENDED // 운영 정지 (검색·후원 차단)
 }
 
 enum DevicePlatform {
   IOS
   ANDROID
+  WEB // 웹 푸시 (FCM)
 }
 
-/// 사용자 (후원자·보호소 운영자·운영자). 탈퇴는 deleted_at 소프트 삭제
+/// 사용자 (후원자·보호소 운영자·운영자).
+/// 가입 정보 입력(onboarded_at) 전에는 nickname이 비어 있다. 탈퇴는 30일 유예 후 deleted_at 소프트 삭제.
+/// 유예 중 로그인하면 탈퇴가 취소된다. 유예가 끝나면 최종 삭제 배치가 deleted_at을 찍고 auth_providers·세션·기기를 지우고
+/// nickname·프로필·생일 등을 비워(익명화) 같은 소셜 계정·닉네임으로 다시 가입할 수 있게 한다. 결제 기록 보관을 위해 행은 남긴다
 model User {
-  id              String    @id // usr_
-  nickname        String    @unique
-  birthDate       DateTime? @map("birth_date") @db.Date
-  profileImageUrl String?   @map("profile_image_url")
-  bio             String?
-  role            Role      @default(DONOR)
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+  id                     String     @id // usr_
+  nickname               String?    @unique // 2~12자, 전체 중복 불가
+  nicknameChangedAt      DateTime?  @map("nickname_changed_at") @db.Timestamptz(3) // 30일 1회 변경 제한
+  birthDate              DateTime?  @map("birth_date") @db.Date
+  profileImageId         String?    @map("profile_image_id")
+  bio                    String? // 50자
+  language               String     @default("ko") // ko | en | ja | zh-CN
+  identityVerificationId String?    @map("identity_verification_id") // PortOne 본인인증 ID (입양 신청·입점 신청)
+  identityVerifiedAt     DateTime?  @map("identity_verified_at") @db.Timestamptz(3)
+  role                   Role       @default(DONOR)
+  status                 UserStatus @default(ACTIVE)
+  suspendedUntil         DateTime?  @map("suspended_until") @db.Timestamptz(3)
+  termsAgreedAt          DateTime?  @map("terms_agreed_at") @db.Timestamptz(3)
+  privacyAgreedAt        DateTime?  @map("privacy_agreed_at") @db.Timestamptz(3)
+  marketingAgreedAt      DateTime?  @map("marketing_agreed_at") @db.Timestamptz(3) // null이면 마케팅 수신 거부 (알림 설정 marketing과 같은 값)
+  onboardedAt            DateTime?  @map("onboarded_at") @db.Timestamptz(3) // null이면 ONBOARDING_REQUIRED
+  withdrawalRequestedAt  DateTime?  @map("withdrawal_requested_at") @db.Timestamptz(3)
+  withdrawalScheduledAt  DateTime?  @map("withdrawal_scheduled_at") @db.Timestamptz(3) // 요청 + 30일, 그 전에 로그인하면 취소
+  withdrawalReason       String?    @map("withdrawal_reason")
+  createdAt              DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt              DateTime?  @map("deleted_at") @db.Timestamptz(3)
 
-  authProviders        AuthProvider[]
-  shelter              Shelter?
-  shelterApplications  ShelterApplication[]
-  devices              Device[]
-  sponsorships         Sponsorship[]
-  adoptionApplications AdoptionApplication[]
-  adoptions            Adoption[]
-  replies              Reply[]
-  channelNicknames     ChannelNickname[]
-  emoticonPurchases    EmoticonPurchase[]
-  posts                Post[]
-  comments             Comment[]
-  following            Follow[]              @relation("Following")
-  followers            Follow[]              @relation("Followers")
+  profileImage                     Media?                           @relation("UserProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
+  authProviders                    AuthProvider[]
+  authSessions                     AuthSession[]
+  authTokens                       AuthToken[]
+  notificationSetting              NotificationSetting?
+  shelterNotificationSettings      ShelterNotificationSetting[]
+  shelter                          Shelter?
+  shelterApplications              ShelterApplication[]
+  devices                          Device[]
+  sponsorships                     Sponsorship[]
+  adoptionApplications             AdoptionApplication[]
+  adoptions                        Adoption[]
+  replies                          Reply[]
+  channelNicknames                 ChannelNickname[]
+  emoticonPurchases                EmoticonPurchase[]
+  posts                            Post[]
+  comments                         Comment[]
+  following                        Follow[]                         @relation("Following")
+  followers                        Follow[]                         @relation("Followers")
+  uploadedMedia                    Media[]                          @relation("MediaOwner")
+  reviewedShelterApplications      ShelterApplication[]             @relation("ShelterApplicationReviewer")
+  shelterApplicationMemos          ShelterApplicationMemo[]         @relation("ShelterApplicationMemoAuthor")
+  shelterNoticesCreated            ShelterNotice[]                  @relation("ShelterNoticeCreator")
+  billingKeys                      BillingKey[]
+  payments                         Payment[]
+  reviewedSettlementAccountChanges SettlementAccountChangeRequest[] @relation("SettlementAccountChangeReviewer")
+  settlementLogs                   SettlementLog[]                  @relation("SettlementLogActor")
+  messageHearts                    MessageHeart[]
+  channelReadStates                ChannelReadState[]
+  blocksGiven                      UserBlock[]                      @relation("BlocksGiven")
+  blocksReceived                   UserBlock[]                      @relation("BlocksReceived")
+  shelterBlocks                    ShelterBlock[]
+  reportsAgainst                   Report[]                         @relation("ReportTargetUser")
+  reportsResolved                  Report[]                         @relation("ReportResolver")
+  reportEntries                    ReportEntry[]                    @relation("ReportEntryReporter")
+  sanctions                        Sanction[]                       @relation("SanctionTarget")
+  sanctionsIssued                  Sanction[]                       @relation("SanctionIssuer")
+  sanctionsLifted                  Sanction[]                       @relation("SanctionLifter")
+  postLikes                        PostLike[]
+  commentLikes                     CommentLike[]
+  inquiries                        Inquiry[]                        @relation("InquiryAuthor")
+  inquiriesAnswered                Inquiry[]                        @relation("InquiryAnswerer")
+  liveViews                        LiveViewer[]
+  liveKicks                        LiveKick[]                       @relation("LiveKickTarget")
+  liveKicksGiven                   LiveKick[]                       @relation("LiveKicker")
+  liveClips                        LiveClip[]                       @relation("LiveClipCreator")
+  animalStatusChanges              AnimalStatusHistory[]            @relation("AnimalStatusChanger")
+  animalFavorites                  AnimalFavorite[]
+  animalAlerts                     AnimalAlert[]
+  adoptionApplicationDrafts        AdoptionApplicationDraft[]
 
+  @@index([status, suspendedUntil])
+  @@index([withdrawalScheduledAt])
   @@map("users")
 }
 
-/// 소셜 로그인 연결
+/// 로그인 수단 연결 (한 계정에 여러 개, 마지막 하나는 해제 불가).
+/// EMAIL은 provider_user_id = 정규화한 이메일, password_hash·email_verified_at 사용
 model AuthProvider {
-  id             String         @id // aup_
-  userId         String         @map("user_id")
-  provider       SocialProvider
-  providerUserId String         @map("provider_user_id")
-  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  id              String           @id // aup_
+  userId          String           @map("user_id")
+  provider        AuthProviderType
+  providerUserId  String           @map("provider_user_id") // 소셜 sub / 이메일
+  email           String? // 수단에서 받은 이메일 (화면 표시, EMAIL_LINKED_OTHER_PROVIDER 판단)
+  passwordHash    String?          @map("password_hash") // EMAIL만 (argon2/bcrypt)
+  emailVerifiedAt DateTime?        @map("email_verified_at") @db.Timestamptz(3) // EMAIL만, null이면 EMAIL_NOT_VERIFIED
+  lastUsedAt      DateTime?        @map("last_used_at") @db.Timestamptz(3)
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([provider, providerUserId])
-  @@index([userId])
+  @@unique([userId, provider]) // 계정당 수단 종류별 1개
+  @@index([email])
   @@map("auth_providers")
 }
 
-/// 보호소 (운영자 1명당 1곳)
+/// 로그인 세션 (기기 1대 = 1세션). Access Token에 세션 ID를 넣어 로그아웃 시 해당 기기 푸시 토큰을 지운다
+model AuthSession {
+  id         String    @id // ses_
+  userId     String    @map("user_id")
+  deviceId   String?   @map("device_id") // PUT /devices/me 때 연결
+  lastUsedAt DateTime  @default(now()) @map("last_used_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3) // 로그아웃·재사용 탐지·비밀번호 재설정
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device        Device?        @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  refreshTokens RefreshToken[]
+
+  @@index([userId, revokedAt])
+  @@index([deviceId])
+  @@map("auth_sessions")
+}
+
+/// Refresh Token (14일, Rotation). 원문은 저장하지 않고 SHA-256 해시만.
+/// used_at이 있는 토큰이 다시 오면 탈취 의심 → 계정 전체 세션 폐기 (REFRESH_TOKEN_REUSED)
+model RefreshToken {
+  id        String    @id // rft_
+  sessionId String    @map("session_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3) // 재발급에 쓰여 교체된 시각
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([expiresAt]) // 만료 토큰 정리
+  @@map("refresh_tokens")
+}
+
+/// 이메일 인증·비밀번호 재설정 토큰. 원문(ev_/pr_)은 메일로만 보내고 해시만 저장, 1회용
+model AuthToken {
+  id        String           @id // atk_
+  userId    String           @map("user_id")
+  purpose   AuthTokenPurpose
+  tokenHash String           @unique @map("token_hash")
+  expiresAt DateTime         @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime?        @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@map("auth_tokens")
+}
+
+/// 사용자 단위 알림 설정 (행이 없으면 기본값 true). 마케팅 수신은 users.marketing_agreed_at
+model NotificationSetting {
+  userId             String   @id @map("user_id")
+  pushEnabled        Boolean  @default(true) @map("push_enabled") // 전체 푸시 on/off
+  newFollower        Boolean  @default(true) @map("new_follower")
+  adoptionStatus     Boolean  @default(true) @map("adoption_status") // 내 입양 신청 상태 변경
+  favoriteAnimal     Boolean  @default(true) @map("favorite_animal") // 찜한 동물 소식
+  nearbyUrgentAnimal Boolean  @default(true) @map("nearby_urgent_animal")
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_settings")
+}
+
+/// 보호소별 알림 설정 (행이 없으면 기본값 true)
+model ShelterNotificationSetting {
+  userId    String   @map("user_id")
+  shelterId String   @map("shelter_id")
+  message   Boolean  @default(true)
+  live      Boolean  @default(true)
+  post      Boolean  @default(true)
+  adoption  Boolean  @default(true)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+
+  @@id([userId, shelterId])
+  @@index([shelterId])
+  @@map("shelter_notification_settings")
+}
+
+/// 보호소 채널 (운영자 1명당 1곳). 입점 승인 시 신청서 내용으로 생성
 model Shelter {
   id                String               @id // shl_
   ownerUserId       String               @unique @map("owner_user_id")
   name              String
+  representative    String // 대표자
   operationType     ShelterOperationType @map("operation_type")
-  address           String
+  intro             String?
+  address           String // 전체 주소 (show_detail_address가 꺼져 있으면 응답에서 숨김)
+  sido              String // 시·도 (지역 필터, region 표시)
+  sigungu           String // 시·군·구
   showDetailAddress Boolean              @default(false) @map("show_detail_address")
   contact           String
-  verified          Boolean              @default(false)
-  isPublished       Boolean              @default(false) @map("is_published")
+  profileImageId    String?              @map("profile_image_id")
+  bannerImageId     String?              @map("banner_image_id")
+  allowMediaSave    Boolean              @default(false) @map("allow_media_save") // 후원자가 채팅 사진·영상 저장 가능
+  welcomeMessage    String?              @map("welcome_message") // 후원 시작 시 자동 발송
+  consultationHours String?              @map("consultation_hours") // 상담 가능 시간 안내
+  foundedAt         DateTime?            @map("founded_at") @db.Date
+  adminStatus       ShelterAdminStatus   @default(NORMAL) @map("admin_status")
+  adminStatusReason String?              @map("admin_status_reason")
+  adminStatusAt     DateTime?            @map("admin_status_at") @db.Timestamptz(3)
+  verified          Boolean              @default(false) // 인증 배지
+  isPublished       Boolean              @default(false) @map("is_published") // true여야 검색·후원 가능
+  publishAt         DateTime?            @map("publish_at") @db.Timestamptz(3) // 승인 시 지정한 채널 공개 예정 시각
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  owner            User              @relation(fields: [ownerUserId], references: [id])
-  sponsorships     Sponsorship[]
-  settlements      Settlement[]
-  animals          Animal[]
-  messages         Message[]
-  channelNicknames ChannelNickname[]
-  lives            Live[]
-  emoticonSets     EmoticonSet[]
-  posts            Post[]
+  owner                           User                             @relation(fields: [ownerUserId], references: [id])
+  profileImage                    Media?                           @relation("ShelterProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
+  bannerImage                     Media?                           @relation("ShelterBannerImage", fields: [bannerImageId], references: [id], onDelete: SetNull)
+  application                     ShelterApplication?
+  notices                         ShelterNotice[]
+  notificationSettings            ShelterNotificationSetting[]
+  adoptionApplications            AdoptionApplication[]
+  adoptions                       Adoption[]
+  sponsorships                    Sponsorship[]
+  settlements                     Settlement[]
+  settlementAccount               SettlementAccount?
+  settlementAccountChangeRequests SettlementAccountChangeRequest[]
+  payments                        Payment[]
+  fundUsageReports                FundUsageReport[]
+  replies                         Reply[]
+  channelReadStates               ChannelReadState[]
+  blocks                          ShelterBlock[]
+  comments                        Comment[]
+  schedules                       Schedule[]
+  animals                         Animal[]
+  messages                        Message[]
+  channelNicknames                ChannelNickname[]
+  lives                           Live[]
+  emoticonSets                    EmoticonSet[]
+  posts                           Post[]
 
+  @@index([isPublished, sido, sigungu])
+  @@index([adminStatus])
+  @@index([name])
   @@map("shelters")
 }
 
-/// 보호소 입점 신청
+/// 보호소 입점 신청. 진행 중(PENDING·REVIEWING·SITE_CHECK·NEEDS_REVISION) 신청은 사용자당 1건.
+/// 서비스가 트랜잭션에서 신청자 users 행을 SELECT ... FOR UPDATE로 잠근 뒤 검사·생성해 동시 제출을 직렬화한다
 model ShelterApplication {
-  id        String                   @id // sha_
-  userId    String                   @map("user_id")
-  status    ShelterApplicationStatus @default(PENDING)
-  reason    String? // 반려 사유
-  createdAt DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                     String                   @id // app_
+  userId                 String                   @map("user_id")
+  status                 ShelterApplicationStatus @default(PENDING)
+  name                   String // 보호소명
+  representative         String // 대표자
+  address                String
+  contact                String
+  operationType          ShelterOperationType     @map("operation_type")
+  intro                  String?
+  profileImageId         String?                  @map("profile_image_id")
+  identityVerificationId String                   @map("identity_verification_id") // 담당자 휴대폰 본인인증 결과 ID (PortOne)
+  foundedAt              DateTime?                @map("founded_at") @db.Date
+  businessNumber         String?                  @map("business_number") // 사업자등록번호·고유번호
+  bankCode               String?                  @map("bank_code") // 정산 계좌 (승인 시 settlement_accounts로 복사)
+  accountNumberEncrypted String?                  @map("account_number_encrypted") // 암호화 저장, 로그 금지
+  accountLast4           String?                  @map("account_last4")
+  accountHolderName      String?                  @map("account_holder_name")
+  reason                 String? // 반려·보완 요청 사유 (신청자에게 노출)
+  revisionDueAt          DateTime?                @map("revision_due_at") @db.Timestamptz(3) // 보완 제출 기한
+  reviewerUserId         String?                  @map("reviewer_user_id") // 마지막으로 처리한 운영자
+  submittedAt            DateTime                 @default(now()) @map("submitted_at") @db.Timestamptz(3) // 보완 제출 시 갱신
+  reviewStartedAt        DateTime?                @map("review_started_at") @db.Timestamptz(3)
+  siteCheckedAt          DateTime?                @map("site_checked_at") @db.Timestamptz(3)
+  revisionRequestedAt    DateTime?                @map("revision_requested_at") @db.Timestamptz(3)
+  reviewedAt             DateTime?                @map("reviewed_at") @db.Timestamptz(3) // 승인·반려 시각
+  shelterId              String?                  @unique @map("shelter_id") // 승인으로 만든 채널
+  createdAt              DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id])
+  user          User                             @relation(fields: [userId], references: [id])
+  profileImage  Media?                           @relation("ShelterApplicationProfileImage", fields: [profileImageId], references: [id], onDelete: SetNull)
+  reviewer      User?                            @relation("ShelterApplicationReviewer", fields: [reviewerUserId], references: [id], onDelete: SetNull)
+  shelter       Shelter?                         @relation(fields: [shelterId], references: [id], onDelete: SetNull)
+  documents     ShelterApplicationDocument[]
+  revisionItems ShelterApplicationRevisionItem[]
+  memos         ShelterApplicationMemo[]
 
-  @@index([userId])
-  @@index([status, createdAt])
+  @@index([userId, status])
+  @@index([status, id]) // 관리자 목록 커서
   @@map("shelter_applications")
 }
 
-/// 푸시 토큰
+/// 입점 증빙 서류 (purpose DOCUMENT, 운영자만 서명 URL로 열람)
+model ShelterApplicationDocument {
+  applicationId String              @map("application_id")
+  mediaId       String              @map("media_id")
+  type          ShelterDocumentType
+  sortOrder     Int                 @default(0) @map("sort_order")
+  createdAt     DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  application ShelterApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  media       Media              @relation(fields: [mediaId], references: [id])
+
+  @@id([applicationId, mediaId])
+  @@index([mediaId])
+  @@map("shelter_application_documents")
+}
+
+/// 보완 요청 항목 (서류 종류별 코멘트)
+model ShelterApplicationRevisionItem {
+  id            String               @id // sri_
+  applicationId String               @map("application_id")
+  documentType  ShelterDocumentType? @map("document_type") // null이면 신청 정보 항목
+  comment       String
+  resolvedAt    DateTime?            @map("resolved_at") @db.Timestamptz(3) // 보완 제출 시
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  application ShelterApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId])
+  @@map("shelter_application_revision_items")
+}
+
+/// 입점 심사 운영자 메모 (내부용, 신청자에게 노출 안 함)
+model ShelterApplicationMemo {
+  id            String   @id // sam_
+  applicationId String   @map("application_id")
+  authorUserId  String   @map("author_user_id")
+  content       String
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  application ShelterApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  author      User               @relation("ShelterApplicationMemoAuthor", fields: [authorUserId], references: [id])
+
+  @@index([applicationId, createdAt])
+  @@map("shelter_application_memos")
+}
+
+/// 운영자가 보호소에 보내는 공지·경고 안내
+model ShelterNotice {
+  id              String    @id // snt_
+  shelterId       String    @map("shelter_id")
+  title           String
+  body            String
+  createdByUserId String    @map("created_by_user_id")
+  readAt          DateTime? @map("read_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  shelter   Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+  createdBy User    @relation("ShelterNoticeCreator", fields: [createdByUserId], references: [id])
+
+  @@index([shelterId, id])
+  @@map("shelter_notices")
+}
+
+/// 푸시 토큰 (PUT /devices/me로 upsert). client_device_id는 클라이언트가 만든 기기·브라우저 식별자
 model Device {
-  id        String         @id // dev_
-  userId    String         @map("user_id")
-  platform  DevicePlatform
-  pushToken String         @unique @map("push_token")
-  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id             String         @id // dev_
+  userId         String         @map("user_id")
+  clientDeviceId String         @map("client_device_id")
+  platform       DevicePlatform
+  pushToken      String         @unique @map("push_token")
+  appVersion     String?        @map("app_version")
+  language       String         @default("ko") // ko | en | ja | zh-CN (푸시 문구 번역)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions AuthSession[]
 
-  @@index([userId])
+  @@unique([userId, clientDeviceId])
   @@map("devices")
 }
 
@@ -156,86 +545,321 @@ model Device {
 // 후원·정산
 // ─────────────────────────────────────────────
 
-enum StorePlatform {
-  APP_STORE
-  GOOGLE_PLAY
-}
-
 enum SponsorshipStatus {
   ACTIVE // 정기 후원 중
-  GRACE_PERIOD // 결제 실패 유예
-  CANCELED // 해지 예약 (expires_at까지 유효)
+  GRACE_PERIOD // 결제 실패 유예 (재시도 3일)
+  CANCELED // 해지 예약 (expires_at까지 이용)
   EXPIRED // 만료
 }
 
-enum StoreTransactionType {
-  PURCHASE // 최초 결제
-  RENEWAL // 자동 갱신
-  REFUND // 환불
+enum PaymentStatus {
+  PENDING // 결제 요청 전 기록 (pg_payment_id 선점). 응답·웹훅·재조회로 확정
+  PAID // 결제 완료
+  FAILED // 결제 실패
+  CANCELLED // 결제 취소
+  REFUNDED // 환불
+}
+
+enum WebhookEventStatus {
+  RECEIVED
+  PROCESSED
+  FAILED
 }
 
 enum SettlementStatus {
   PENDING // 정산 대기
-  CONFIRMED // 금액 확정
+  HOLD // 지급 보류 (hold_reason)
   PAID // 지급 완료
+  FAILED // 송금 실패
 }
 
-/// 정기 후원 (스토어 인앱 구독)
+enum SettlementAccountChangeStatus {
+  PENDING // 운영자 확인 대기
+  APPROVED
+  REJECTED
+}
+
+/// 정기 후원 상품 (sponsor_5000 등, 앱 전체 공통)
+model SponsorshipProduct {
+  id            String   @id // 상품 ID (예: sponsor_10000)
+  monthlyAmount Int      @map("monthly_amount") // 원
+  isPopular     Boolean  @default(false) @map("is_popular")
+  isActive      Boolean  @default(true) @map("is_active")
+  sortOrder     Int      @default(0) @map("sort_order")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  sponsorships        Sponsorship[] @relation("SponsorshipProduct")
+  pendingSponsorships Sponsorship[] @relation("SponsorshipPendingProduct")
+
+  @@map("sponsorship_products")
+}
+
+/// PortOne 빌링키 (카드 등록). 빌링키 원문은 암호화 저장, 로그 금지
+model BillingKey {
+  id                  String    @id // bkey_
+  userId              String    @map("user_id")
+  billingKeyEncrypted String    @map("billing_key_encrypted")
+  billingKeyHash      String    @unique @map("billing_key_hash") // 중복 등록 검사용 SHA-256
+  pgProvider          String?   @map("pg_provider") // PortOne이 알려준 PG사
+  cardCompany         String?   @map("card_company") // 카드사 이름
+  cardNumberMasked    String?   @map("card_number_masked") // 예: 1234-****-****-5678
+  deletedAt           DateTime? @map("deleted_at") @db.Timestamptz(3) // 카드 변경·삭제 (PortOne에서도 삭제)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user         User          @relation(fields: [userId], references: [id])
+  sponsorships Sponsorship[]
+
+  @@index([userId])
+  @@map("billing_keys")
+}
+
+/// 정기 후원 (PortOne 빌링키 월 결제, BullMQ로 next_billing_at에 결제).
+/// 사용자·보호소당 1행, 만료 후 다시 후원하면 started_at을 새로 잡아 후원 일수를 0일부터 센다
 model Sponsorship {
-  id            String            @id // spn_
-  userId        String            @map("user_id")
-  shelterId     String            @map("shelter_id")
-  monthlyAmount Int               @map("monthly_amount") // 원
-  status        SponsorshipStatus @default(ACTIVE)
-  platform      StorePlatform
-  startedAt     DateTime          @map("started_at") @db.Timestamptz(3)
-  expiresAt     DateTime          @map("expires_at") @db.Timestamptz(3)
-  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                 String            @id // spn_
+  userId             String            @map("user_id")
+  shelterId          String            @map("shelter_id")
+  productId          String            @map("product_id")
+  monthlyAmount      Int               @map("monthly_amount") // 원
+  pendingProductId   String?           @map("pending_product_id") // 금액 변경 (다음 결제일부터)
+  status             SponsorshipStatus @default(ACTIVE)
+  billingKeyId       String?           @map("billing_key_id")
+  startedAt          DateTime          @map("started_at") @db.Timestamptz(3) // 후원 일수 기준
+  currentPeriodStart DateTime          @map("current_period_start") @db.Timestamptz(3)
+  expiresAt          DateTime          @map("expires_at") @db.Timestamptz(3) // 현재 결제 주기 끝 (이용 가능 시각)
+  nextBillingAt      DateTime?         @map("next_billing_at") @db.Timestamptz(3) // 해지 예약이면 null
+  cancelAtPeriodEnd  Boolean           @default(false) @map("cancel_at_period_end")
+  canceledAt         DateTime?         @map("canceled_at") @db.Timestamptz(3) // 해지 요청 시각
+  cancelReasonCode   String?           @map("cancel_reason_code") // 해지 설문 선택지
+  cancelReason       String?           @map("cancel_reason")
+  failedAttempts     Int               @default(0) @map("failed_attempts") // 연속 결제 실패 횟수
+  lastFailedAt       DateTime?         @map("last_failed_at") @db.Timestamptz(3)
+  gracePeriodEndsAt  DateTime?         @map("grace_period_ends_at") @db.Timestamptz(3) // 지나면 EXPIRED
+  endedAt            DateTime?         @map("ended_at") @db.Timestamptz(3) // 만료 시각
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user              User               @relation(fields: [userId], references: [id])
-  shelter           Shelter            @relation(fields: [shelterId], references: [id])
-  storeTransactions StoreTransaction[]
+  user           User                @relation(fields: [userId], references: [id])
+  shelter        Shelter             @relation(fields: [shelterId], references: [id])
+  product        SponsorshipProduct  @relation("SponsorshipProduct", fields: [productId], references: [id])
+  pendingProduct SponsorshipProduct? @relation("SponsorshipPendingProduct", fields: [pendingProductId], references: [id], onDelete: SetNull)
+  billingKey     BillingKey?         @relation(fields: [billingKeyId], references: [id], onDelete: SetNull)
+  payments       Payment[]
 
-  @@index([userId, status])
-  @@index([shelterId, status])
+  @@unique([userId, shelterId])
+  @@index([shelterId, status, id]) // 멤버 목록 (공통 커서: id < cursor ORDER BY id DESC)
+  @@index([shelterId, status, startedAt]) // 후원 기간별 통계
+  @@index([status, nextBillingAt]) // 정기 결제 스케줄
+  @@index([billingKeyId])
   @@map("sponsorships")
 }
 
-/// 스토어 결제 내역. store_transaction_id로 웹훅 중복 처리 방지(멱등성)
-model StoreTransaction {
-  id                 String               @id // stx_
-  sponsorshipId      String               @map("sponsorship_id")
-  storeTransactionId String               @unique @map("store_transaction_id")
-  amount             Int // 원
-  type               StoreTransactionType
-  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+/// 결제 내역 (결제 1회 = 1행). pg_payment_id는 서버가 만든 PortOne paymentId로 결제·웹훅 멱등성 보장.
+/// PortOne 결제 요청 전에 pg_payment_id를 선점한 PENDING 행을 먼저 만들고(트랜잭션 안에서 HTTP 대기 금지),
+/// 응답·웹훅·재조회로 PAID/FAILED를 확정한다. 재시도(BullMQ)는 같은 pg_payment_id를 다시 써서 이중 결제를 막는다.
+/// 결제 기록은 탈퇴 후에도 5년 보관
+model Payment {
+  id               String        @id // pay_
+  userId           String        @map("user_id")
+  shelterId        String        @map("shelter_id")
+  sponsorshipId    String?       @map("sponsorship_id")
+  pgPaymentId      String        @unique @map("pg_payment_id")
+  pgTransactionId  String?       @map("pg_transaction_id") // PG 거래 ID
+  amount           Int // 결제액 (부가세 포함, 원)
+  vat              Int // 부가세 (원)
+  pgFee            Int           @default(0) @map("pg_fee") // PG 수수료 (원)
+  status           PaymentStatus @default(PENDING)
+  attempt          Int           @default(1) // 같은 주기 재시도 회차
+  periodStart      DateTime?     @map("period_start") @db.Timestamptz(3) // 이 결제가 덮는 후원 기간
+  periodEnd        DateTime?     @map("period_end") @db.Timestamptz(3)
+  cardCompany      String?       @map("card_company")
+  cardNumberMasked String?       @map("card_number_masked")
+  receiptUrl       String?       @map("receipt_url") // PG 영수증
+  failureReason    String?       @map("failure_reason")
+  refundedAmount   Int?          @map("refunded_amount")
+  paidAt           DateTime?     @map("paid_at") @db.Timestamptz(3)
+  failedAt         DateTime?     @map("failed_at") @db.Timestamptz(3)
+  cancelledAt      DateTime?     @map("cancelled_at") @db.Timestamptz(3) // 취소·환불 시각
+  settlementId     String?       @map("settlement_id") // 반영된 월 정산
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  sponsorship Sponsorship @relation(fields: [sponsorshipId], references: [id])
+  user        User         @relation(fields: [userId], references: [id])
+  shelter     Shelter      @relation(fields: [shelterId], references: [id])
+  sponsorship Sponsorship? @relation(fields: [sponsorshipId], references: [id], onDelete: SetNull)
+  settlement  Settlement?  @relation(fields: [settlementId], references: [id], onDelete: SetNull)
 
-  @@index([sponsorshipId])
-  @@map("store_transactions")
+  @@unique([sponsorshipId, periodStart, attempt]) // 같은 주기·회차 이중 결제 방지 (정기 결제는 period_start를 항상 채운다)
+  @@index([userId, id])
+  @@index([sponsorshipId, id])
+  @@index([shelterId, paidAt]) // 월 정산·후원금 추이
+  @@index([status, paidAt]) // 관리자 통계
+  @@index([settlementId])
+  @@map("payments")
 }
 
-/// 월별 보호소 정산
-model Settlement {
-  id           String           @id // stl_
-  shelterId    String           @map("shelter_id")
-  month        String // YYYY-MM
-  grossAmount  Int              @map("gross_amount")
-  vat          Int
-  storeFee     Int              @map("store_fee")
-  platformFee  Int              @map("platform_fee")
-  payoutAmount Int              @map("payout_amount")
-  status       SettlementStatus @default(PENDING)
-  paidAt       DateTime?        @map("paid_at") @db.Timestamptz(3)
-  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+/// PG 웹훅 수신 기록. webhook_id(PortOne webhook-id 헤더)로 중복 처리 방지
+model PaymentWebhookEvent {
+  id          String             @id // pwe_
+  provider    String             @default("PORTONE")
+  webhookId   String             @map("webhook_id")
+  type        String // Transaction.Paid 등
+  pgPaymentId String?            @map("pg_payment_id")
+  status      WebhookEventStatus @default(RECEIVED)
+  error       String?
+  processedAt DateTime?          @map("processed_at") @db.Timestamptz(3)
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  shelter Shelter @relation(fields: [shelterId], references: [id])
+  @@unique([provider, webhookId])
+  @@index([pgPaymentId])
+  @@map("payment_webhook_events")
+}
+
+/// 보호소 정산 계좌 (기관 명의, 보호소당 1개). 계좌번호는 암호화, 응답에는 뒤 4자리만
+model SettlementAccount {
+  shelterId              String    @id @map("shelter_id")
+  bankCode               String    @map("bank_code")
+  accountNumberEncrypted String    @map("account_number_encrypted") // 로그 금지
+  accountLast4           String    @map("account_last4")
+  holderName             String    @map("holder_name")
+  businessNumber         String?   @map("business_number")
+  verified               Boolean   @default(false)
+  verifiedAt             DateTime? @map("verified_at") @db.Timestamptz(3)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+
+  @@map("settlement_accounts")
+}
+
+/// 정산 계좌 변경 요청 (운영자 승인 후 settlement_accounts에 반영)
+model SettlementAccountChangeRequest {
+  id                     String                        @id // sac_
+  shelterId              String                        @map("shelter_id")
+  bankCode               String                        @map("bank_code")
+  accountNumberEncrypted String                        @map("account_number_encrypted")
+  accountLast4           String                        @map("account_last4")
+  holderName             String                        @map("holder_name")
+  documentMediaId        String?                       @map("document_media_id") // 통장 사본
+  reason                 String? // 변경 사유
+  status                 SettlementAccountChangeStatus @default(PENDING)
+  rejectReason           String?                       @map("reject_reason")
+  reviewerUserId         String?                       @map("reviewer_user_id")
+  reviewedAt             DateTime?                     @map("reviewed_at") @db.Timestamptz(3)
+  createdAt              DateTime                      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime                      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter       Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+  documentMedia Media?  @relation("SettlementAccountDocument", fields: [documentMediaId], references: [id], onDelete: SetNull)
+  reviewer      User?   @relation("SettlementAccountChangeReviewer", fields: [reviewerUserId], references: [id], onDelete: SetNull)
+
+  @@index([shelterId, createdAt])
+  @@index([status, id])
+  @@map("settlement_account_change_requests")
+}
+
+/// 월별 보호소 정산. (결제액 − 부가세 − PG 수수료) = 순후원금, 95% 보호소 / 5% 플랫폼
+model Settlement {
+  id                String           @id // stl_
+  shelterId         String           @map("shelter_id")
+  month             String // YYYY-MM
+  sponsorCount      Int              @default(0) @map("sponsor_count")
+  grossAmount       Int              @map("gross_amount") // 결제액 합계
+  vat               Int
+  pgFee             Int              @map("pg_fee")
+  netAmount         Int              @map("net_amount")
+  platformFee       Int              @map("platform_fee")
+  payoutAmount      Int              @map("payout_amount")
+  transferFee       Int?             @map("transfer_fee") // 송금 수수료 (플랫폼 부담)
+  status            SettlementStatus @default(PENDING)
+  holdReason        String?          @map("hold_reason")
+  failureReason     String?          @map("failure_reason")
+  bankCode          String?          @map("bank_code") // 지급 시점 계좌 스냅샷
+  accountLast4      String?          @map("account_last4")
+  accountHolderName String?          @map("account_holder_name")
+  paidAt            DateTime?        @map("paid_at") @db.Timestamptz(3)
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter  Shelter         @relation(fields: [shelterId], references: [id])
+  payments Payment[]
+  logs     SettlementLog[]
 
   @@unique([shelterId, month])
+  @@index([month, status])
+  @@index([status, id])
   @@map("settlements")
+}
+
+/// 정산 처리 이력 (생성·보류·해제·지급·실패)
+model SettlementLog {
+  id           String            @id // stg_
+  settlementId String            @map("settlement_id")
+  action       String // CREATED | HOLD | RELEASE | PAY | FAIL | ADJUST
+  fromStatus   SettlementStatus? @map("from_status")
+  toStatus     SettlementStatus  @map("to_status")
+  memo         String?
+  actorUserId  String?           @map("actor_user_id") // 운영자 (배치면 null)
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  settlement Settlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  actor      User?      @relation("SettlementLogActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([settlementId, createdAt])
+  @@map("settlement_logs")
+}
+
+/// Idempotency-Key 헤더 처리 결과 (정산 지급·일괄 지급 등). 같은 사용자가 같은 키로 다시 오면 저장한 응답을 돌려준다.
+/// 키는 요청한 사용자 단위로 나뉜다 (인증된 요청에서만 받는다). status_code가 null이면 처리 중이라 동시 요청은 409
+model IdempotencyKey {
+  scope        String // 예: settlement-payout, settlement-batch-payout
+  key          String
+  userId       String   @map("user_id") // 요청한 사용자 (@CurrentUser)
+  requestHash  String   @map("request_hash") // 같은 키에 다른 요청이면 거부
+  statusCode   Int?     @map("status_code")
+  responseBody Json?    @map("response_body")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@id([scope, userId, key])
+  @@index([createdAt]) // 오래된 키 정리
+  @@map("idempotency_keys")
+}
+
+/// 후원금 사용 내역 공개 (보호소 작성, 공개 조회)
+model FundUsageReport {
+  id        String    @id // fur_
+  shelterId String    @map("shelter_id")
+  title     String
+  body      String
+  amount    Int? // 사용 금액 (원)
+  usedOn    DateTime? @map("used_on") @db.Date
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter Shelter                @relation(fields: [shelterId], references: [id])
+  media   FundUsageReportMedia[]
+
+  @@index([shelterId, id])
+  @@map("fund_usage_reports")
+}
+
+/// 후원금 사용 내역 사진·영수증
+model FundUsageReportMedia {
+  reportId  String   @map("report_id")
+  mediaId   String   @map("media_id")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  report FundUsageReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  media  Media           @relation(fields: [mediaId], references: [id])
+
+  @@id([reportId, mediaId])
+  @@index([mediaId])
+  @@map("fund_usage_report_media")
 }
 
 // ─────────────────────────────────────────────
@@ -245,7 +869,7 @@ model Settlement {
 enum AnimalSpecies {
   DOG
   CAT
-  OTHER
+  ETC
 }
 
 enum AnimalSex {
@@ -254,19 +878,51 @@ enum AnimalSex {
   UNKNOWN
 }
 
+/// 보호 중 → 입양 공고 → 상담 중 → 입양 완료. 안락사 예정은 euthanasia_date 필수
 enum AnimalStatus {
-  PROTECTED // 보호 중
-  ADOPTION_PENDING // 입양 진행 중
-  ADOPTED // 입양 완료
-  DECEASED // 무지개다리
+  SHELTERED // 보호 중
+  ADOPTABLE // 입양 공고
+  CONSULTING // 입양 상담 중
+  FOSTER // 임시보호 중
+  EUTHANASIA_SCHEDULED // 안락사 예정
+  ADOPTED // 입양 완료 (POST /shelters/me/animals/{id}/adoption으로만)
+  CLOSED // 공고 종료 (그 밖의 사유)
 }
 
 enum AdoptionApplicationStatus {
-  SUBMITTED // 신청
-  CONSULTATION_SCHEDULED // 상담 예정
+  SUBMITTED // 제출
+  REVIEWING // 검토 중
+  CONSULTING // 상담 예약
   APPROVED // 승인
+  ADOPTED // 입양 완료
   REJECTED // 반려
-  CANCELED // 신청자 취소
+  NEEDS_REVISION // 보완 요청
+  CLOSED // 다른 사람이 입양해 자동 종료
+  CANCELED // 신청자 취소 (승인 전까지)
+}
+
+enum HousingType {
+  APARTMENT
+  HOUSE
+  VILLA
+  ETC
+}
+
+enum HousingOwnership {
+  OWN // 자가
+  RENT_APPROVED // 임대 (반려동물 허락 받음)
+  UNCONFIRMED // 임대 (확인 안 됨)
+}
+
+enum FamilyConsent {
+  ALL // 가족 모두 동의
+  PARTIAL // 일부 동의
+  SINGLE // 1인 가구
+}
+
+enum ConsultationType {
+  VISIT // 방문 상담
+  VIDEO // 화상 상담
 }
 
 enum AdoptionSupportStatus {
@@ -276,71 +932,274 @@ enum AdoptionSupportStatus {
   REJECTED
 }
 
-/// 보호 동물
+/// 보호 동물. 긴급 = 안락사 예정 또는 장기 미입양(intake_date 기준, 일수 결정 필요)
+/// 찜 수·신청 수는 집계, 조회 수만 카운터로 저장
 model Animal {
   id                 String        @id // ani_
   shelterId          String        @map("shelter_id")
   name               String
   species            AnimalSpecies
+  breed              String? // 품종
   sex                AnimalSex     @default(UNKNOWN)
   estimatedAgeMonths Int?          @map("estimated_age_months")
-  intakeDate         DateTime?     @map("intake_date") @db.Date
+  neutered           Boolean? // 중성화 여부 (모르면 null)
+  weightKg           Decimal?      @map("weight_kg") @db.Decimal(5, 2)
+  vaccination        String? // 접종 내역
+  healthNotes        String?       @map("health_notes") // 건강 메모
+  personality        String?
+  traits             String[] // 성격 키워드 (예: 사람 좋아함, 산책 좋아함)
+  story              String? // 구조 이야기
+  intakeDate         DateTime?     @map("intake_date") @db.Date // 입소일 (보호 일수·장기 미입양 계산)
+  intakeReason       String?       @map("intake_reason") // 입소 사유
+  intakeLocation     String?       @map("intake_location") // 구조 장소
   birthday           DateTime?     @db.Date
-  status             AnimalStatus  @default(PROTECTED)
+  status             AnimalStatus  @default(SHELTERED)
   euthanasiaDate     DateTime?     @map("euthanasia_date") @db.Date // 안락사 예정일
+  noticeEndDate      DateTime?     @map("notice_end_date") @db.Date // 입양 공고 종료일 (연장 가능)
+  viewCount          Int           @default(0) @map("view_count")
+  hiddenAt           DateTime?     @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
   createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  shelter              Shelter               @relation(fields: [shelterId], references: [id])
+  shelter              Shelter                    @relation(fields: [shelterId], references: [id])
+  media                AnimalMedia[]
+  statusHistories      AnimalStatusHistory[]
+  favorites            AnimalFavorite[]
   adoptionApplications AdoptionApplication[]
+  applicationDrafts    AdoptionApplicationDraft[]
+  recommendedIn        AdoptionRecommendation[]
   adoption             Adoption?
-  messages             Message[]
+  messageTags          MessageAnimal[]
+  liveTags             LiveAnimal[]
+  posts                Post[]
 
-  @@index([shelterId, status])
+  @@index([shelterId, status, id])
   @@index([status, euthanasiaDate])
+  @@index([status, intakeDate])
+  @@index([species, status])
   @@map("animals")
 }
 
-/// 입양 신청
-model AdoptionApplication {
-  id             String                    @id // ada_
-  animalId       String                    @map("animal_id")
-  userId         String                    @map("user_id")
-  answers        Json // 입양 설문 응답
-  status         AdoptionApplicationStatus @default(SUBMITTED)
-  consultationAt DateTime?                 @map("consultation_at") @db.Timestamptz(3)
-  createdAt      DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+/// 동물 사진·영상 (최대 10개, sort_order 0이 대표 사진)
+model AnimalMedia {
+  animalId  String   @map("animal_id")
+  mediaId   String   @map("media_id")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  animal   Animal    @relation(fields: [animalId], references: [id])
-  user     User      @relation(fields: [userId], references: [id])
-  adoption Adoption?
+  animal Animal @relation(fields: [animalId], references: [id], onDelete: Cascade)
+  media  Media  @relation(fields: [mediaId], references: [id])
 
-  @@index([animalId, status])
+  @@id([animalId, mediaId])
+  @@index([animalId, sortOrder])
+  @@index([mediaId])
+  @@map("animal_media")
+}
+
+/// 동물 상태 변경 이력 (GET /shelters/me/animals/{id}/status-history)
+model AnimalStatusHistory {
+  id              String        @id // ash_
+  animalId        String        @map("animal_id")
+  fromStatus      AnimalStatus? @map("from_status") // 등록 시 null
+  toStatus        AnimalStatus  @map("to_status")
+  euthanasiaDate  DateTime?     @map("euthanasia_date") @db.Date
+  memo            String?
+  changedByUserId String?       @map("changed_by_user_id")
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  animal    Animal @relation(fields: [animalId], references: [id], onDelete: Cascade)
+  changedBy User?  @relation("AnimalStatusChanger", fields: [changedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([animalId, createdAt])
+  @@map("animal_status_histories")
+}
+
+/// 동물 찜 (PUT/DELETE /animals/{id}/favorite, 멱등)
+model AnimalFavorite {
+  userId    String   @map("user_id")
+  animalId  String   @map("animal_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  animal Animal @relation(fields: [animalId], references: [id], onDelete: Cascade)
+
+  @@id([userId, animalId])
+  @@index([animalId])
+  @@index([userId, createdAt])
+  @@map("animal_favorites")
+}
+
+/// 동물 알림 (저장한 검색 조건에 맞는 동물이 올라오면 알림)
+model AnimalAlert {
+  id           String         @id // aal_
+  userId       String         @map("user_id")
+  sido         String?
+  sigungu      String?
+  species      AnimalSpecies?
+  sex          AnimalSex?
+  ageMinMonths Int?           @map("age_min_months")
+  ageMaxMonths Int?           @map("age_max_months")
+  urgentOnly   Boolean        @default(false) @map("urgent_only")
+  isActive     Boolean        @default(true) @map("is_active")
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([userId])
+  @@index([isActive, sido, species])
+  @@map("animal_alerts")
+}
+
+/// 입양 신청서. 만 19세 이상, 같은 동물에 진행 중 신청은 사용자당 1건.
+/// 서비스가 트랜잭션에서 신청자 users 행을 SELECT ... FOR UPDATE로 잠근 뒤 검사·생성해 동시 제출을 직렬화한다.
+/// 대기 순번(queuePosition)은 같은 동물의 진행 중 신청을 created_at 순으로 계산.
+/// 휴대폰 번호는 계좌번호처럼 암호화해 저장한다. 끝난 신청서(ADOPTED·REJECTED·CLOSED·CANCELED)는
+/// 개인정보 처리방침의 보관 기간이 지나면 파기 배치가 phone_encrypted를 null로 지운다
+model AdoptionApplication {
+  id                            String                    @id // aap_
+  animalId                      String                    @map("animal_id")
+  shelterId                     String                    @map("shelter_id") // 보호소 목록 조회용 (animal.shelter_id 복사)
+  userId                        String                    @map("user_id")
+  status                        AdoptionApplicationStatus @default(SUBMITTED)
+  applicantName                 String                    @map("applicant_name")
+  phoneEncrypted                String?                   @map("phone_encrypted") // 암호화 저장, 로그 금지. 제출 때 필수, 파기 후 null
+  phoneLast4                    String                    @map("phone_last4") // 화면 표시용
+  birthDate                     DateTime                  @map("birth_date") @db.Date
+  region                        String // 거주 지역
+  housingType                   HousingType               @map("housing_type")
+  housingOwnership              HousingOwnership          @map("housing_ownership")
+  petAllowed                    Boolean                   @map("pet_allowed") // 반려동물 허용 주거
+  familyMembers                 Int                       @map("family_members")
+  familyConsent                 FamilyConsent             @map("family_consent")
+  familyAllergy                 Boolean                   @map("family_allergy")
+  experience                    String? // 반려 경험
+  currentPets                   String?                   @map("current_pets")
+  daytimeSchedule               String?                   @map("daytime_schedule") // 낮 시간 생활 패턴
+  aloneHoursPerDay              Int                       @map("alone_hours_per_day")
+  careWhenAway                  String?                   @map("care_when_away")
+  expectedMonthlyCost           Int?                      @map("expected_monthly_cost") // 원
+  reason                        String // 입양 이유
+  agreeNeuteringAndVaccination  Boolean                   @map("agree_neutering_and_vaccination")
+  agreeShareUpdates             Boolean                   @map("agree_share_updates")
+  agreeContactShelterIfRehoming Boolean                   @map("agree_contact_shelter_if_rehoming")
+  consultationType              ConsultationType?         @map("consultation_type")
+  consultationMessage           String?                   @map("consultation_message") // 상담 제안 메시지
+  remindDayBefore               Boolean                   @default(false) @map("remind_day_before") // 상담 전날 알림
+  consultationAt                DateTime?                 @map("consultation_at") @db.Timestamptz(3) // 신청자가 고른 상담 시각
+  shelterNote                   String?                   @map("shelter_note") // 보호소 메모 (신청자에게 노출)
+  rejectReasonCode              String?                   @map("reject_reason_code")
+  rejectMessage                 String?                   @map("reject_message")
+  waitlisted                    Boolean                   @default(false) // 반려 후 대기 명단 유지
+  statusChangedAt               DateTime?                 @map("status_changed_at") @db.Timestamptz(3)
+  createdAt                     DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3) // 제출 시각
+  updatedAt                     DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  animal            Animal                        @relation(fields: [animalId], references: [id])
+  shelter           Shelter                       @relation(fields: [shelterId], references: [id])
+  user              User                          @relation(fields: [userId], references: [id])
+  documents         AdoptionApplicationDocument[]
+  consultationSlots ConsultationSlot[]
+  recommendations   AdoptionRecommendation[]
+  adoption          Adoption?
+
+  @@index([animalId, userId])
+  @@index([animalId, status, createdAt])
+  @@index([shelterId, status, id])
+  @@index([shelterId, consultationAt]) // 월별 상담 일정
+  @@index([userId, id])
   @@map("adoption_applications")
 }
 
-/// 입양 완료 (동물당 1건)
-model Adoption {
-  id              String   @id // adp_
-  animalId        String   @unique @map("animal_id")
-  applicationId   String?  @unique @map("application_id")
-  adopterUserId   String   @map("adopter_user_id")
-  adoptedAt       DateTime @map("adopted_at") @db.Date
-  supportEligible Boolean  @default(false) @map("support_eligible")
-  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+/// 입양 신청 첨부 서류
+model AdoptionApplicationDocument {
+  applicationId String   @map("application_id")
+  mediaId       String   @map("media_id")
+  sortOrder     Int      @default(0) @map("sort_order")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  animal      Animal               @relation(fields: [animalId], references: [id])
-  application AdoptionApplication? @relation(fields: [applicationId], references: [id])
-  adopter     User                 @relation(fields: [adopterUserId], references: [id])
-  support     AdoptionSupport?
+  application AdoptionApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  media       Media               @relation(fields: [mediaId], references: [id])
+
+  @@id([applicationId, mediaId])
+  @@index([mediaId])
+  @@map("adoption_application_documents")
+}
+
+/// 입양 신청서 임시 저장 (사용자·동물당 1개)
+model AdoptionApplicationDraft {
+  userId    String   @map("user_id")
+  animalId  String   @map("animal_id")
+  data      Json // 작성 중인 신청서 (요청 DTO 형식)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  animal Animal @relation(fields: [animalId], references: [id], onDelete: Cascade)
+
+  @@id([userId, animalId])
+  @@map("adoption_application_drafts")
+}
+
+/// 보호소가 제안한 상담 후보 시간 (최대 3개, 다시 제안하면 교체). 신청자가 하나를 고른다
+model ConsultationSlot {
+  id            String    @id // cns_
+  applicationId String    @map("application_id")
+  startAt       DateTime  @map("start_at") @db.Timestamptz(3)
+  selectedAt    DateTime? @map("selected_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  application AdoptionApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId])
+  @@map("consultation_slots")
+}
+
+/// 반려 시 추천한 다른 동물
+model AdoptionRecommendation {
+  applicationId String   @map("application_id")
+  animalId      String   @map("animal_id")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  application AdoptionApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  animal      Animal              @relation(fields: [animalId], references: [id], onDelete: Cascade)
+
+  @@id([applicationId, animalId])
+  @@index([animalId])
+  @@map("adoption_recommendations")
+}
+
+/// 입양 완료 (동물당 1건). 앱 밖 입양이면 application·adopter 없음
+model Adoption {
+  id                   String       @id // adp_
+  animalId             String       @unique @map("animal_id")
+  shelterId            String       @map("shelter_id")
+  applicationId        String?      @unique @map("application_id")
+  adopterUserId        String?      @map("adopter_user_id") // 신청자 계정 자동 연결
+  adoptedAt            DateTime     @map("adopted_at") @db.Date
+  statusBeforeAdoption AnimalStatus @map("status_before_adoption")
+  supportEligible      Boolean      @default(false) @map("support_eligible") // 안락사 예정·장기 미입양이었으면 true
+  handoverMethod       String?      @map("handover_method") // 인계 방식
+  contractMediaId      String?      @map("contract_media_id") // 입양 계약서
+  consultationDone     Boolean      @default(false) @map("consultation_done") // 인계 체크리스트
+  contractSigned       Boolean      @default(false) @map("contract_signed")
+  registrationChanged  Boolean      @default(false) @map("registration_changed") // 동물등록 변경
+  recordsDelivered     Boolean      @default(false) @map("records_delivered") // 진료 기록 전달
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  animal        Animal               @relation(fields: [animalId], references: [id])
+  shelter       Shelter              @relation(fields: [shelterId], references: [id])
+  application   AdoptionApplication? @relation(fields: [applicationId], references: [id])
+  adopter       User?                @relation(fields: [adopterUserId], references: [id])
+  contractMedia Media?               @relation("AdoptionContract", fields: [contractMediaId], references: [id], onDelete: SetNull)
+  support       AdoptionSupport?
 
   @@index([adopterUserId])
+  @@index([shelterId, adoptedAt])
+  @@index([adoptedAt]) // 최근 입양·통계
   @@map("adoptions")
 }
 
-/// 입양 지원금
+/// 입양 지원금 (범위 밖, 변경 없음)
 model AdoptionSupport {
   id          String                @id // ads_
   adoptionId  String                @unique @map("adoption_id")
@@ -364,12 +1223,36 @@ enum MessageType {
   IMAGE
   VIDEO
   AUDIO
+  EMOTICON
+}
+
+/// 예약 → 발송 → (5분 내 또는 예약 중) 취소
+enum MessageStatus {
+  SCHEDULED
+  SENT
+  CANCELED
 }
 
 enum LiveStatus {
-  SCHEDULED
-  LIVE
-  ENDED
+  SCHEDULED // 예약
+  LIVE // 방송 중
+  ENDED // 종료
+  CANCELED // 예약 취소
+}
+
+/// 다시보기 (LiveKit Egress → HLS, 30일 보관)
+enum VodStatus {
+  NONE // 저장 안 함 (save_vod = false)
+  PROCESSING // Egress 진행 중
+  READY
+  FAILED
+  EXPIRED // 보관 기간 지나 삭제
+}
+
+enum LiveClipStatus {
+  PROCESSING
+  READY
+  FAILED
 }
 
 enum VodVisibility {
@@ -378,51 +1261,152 @@ enum VodVisibility {
   PRIVATE // 비공개
 }
 
-/// 보호소 → 후원자 1:N 메시지 (보호소 채널)
+/// 보호소 → 후원자 1:N 메시지 (보호소 채널). 태그한 동물 시점으로 표시, {nickname}은 그대로 저장.
+/// 읽음 수는 channel_read_states로 계산, 답장·하트 수는 집계
 model Message {
-  id            String      @id // msg_
-  shelterId     String      @map("shelter_id")
-  animalId      String?     @map("animal_id") // 근황 대상 동물 태그
-  type          MessageType @default(TEXT)
+  id            String        @id // msg_
+  shelterId     String        @map("shelter_id")
+  type          MessageType   @default(TEXT)
   text          String?
-  quotedReplyId String?     @map("quoted_reply_id") // 후원자 답장 인용
-  scheduledAt   DateTime?   @map("scheduled_at") @db.Timestamptz(3) // 예약 발송
-  sentAt        DateTime?   @map("sent_at") @db.Timestamptz(3)
-  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  emoticonId    String?       @map("emoticon_id") // 이모티콘 ID (이모티콘 기능 연결 전이라 FK 없음)
+  status        MessageStatus @default(SENT)
+  allowReplies  Boolean       @default(true) @map("allow_replies")
+  sendPush      Boolean       @default(true) @map("send_push")
+  quotedReplyId String?       @map("quoted_reply_id") // 후원자 답장 인용 (작성자 비공개)
+  scheduledAt   DateTime?     @map("scheduled_at") @db.Timestamptz(3) // 예약 발송
+  sentAt        DateTime?     @map("sent_at") @db.Timestamptz(3)
+  canceledAt    DateTime?     @map("canceled_at") @db.Timestamptz(3)
+  hiddenAt      DateTime?     @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  shelter     Shelter @relation(fields: [shelterId], references: [id])
-  animal      Animal? @relation(fields: [animalId], references: [id])
-  quotedReply Reply?  @relation("QuotedReply", fields: [quotedReplyId], references: [id])
-  replies     Reply[] @relation("MessageReplies")
+  shelter     Shelter          @relation(fields: [shelterId], references: [id])
+  quotedReply Reply?           @relation("QuotedReply", fields: [quotedReplyId], references: [id])
+  replies     Reply[]          @relation("MessageReplies")
+  animals     MessageAnimal[]
+  media       MessageMedia[]
+  hashtags    MessageHashtag[]
+  hearts      MessageHeart[]
 
+  @@index([shelterId, status, id]) // 채팅방·발송 목록 커서
   @@index([shelterId, sentAt])
-  @@index([scheduledAt])
+  @@index([status, scheduledAt]) // 예약 발송
   @@map("messages")
 }
 
-/// 후원자 → 보호소 답장
-model Reply {
-  id        String   @id // rpl_
+/// 메시지에 태그한 동물 (여러 마리, sort_order 0이 말하는 동물)
+model MessageAnimal {
+  messageId String @map("message_id")
+  animalId  String @map("animal_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  animal  Animal  @relation(fields: [animalId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, animalId])
+  @@index([animalId])
+  @@map("message_animals")
+}
+
+/// 메시지 사진·영상·음성
+model MessageMedia {
+  messageId String @map("message_id")
+  mediaId   String @map("media_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  media   Media   @relation(fields: [mediaId], references: [id])
+
+  @@id([messageId, mediaId])
+  @@index([mediaId])
+  @@map("message_media")
+}
+
+model MessageHashtag {
+  messageId String @map("message_id")
+  hashtagId String @map("hashtag_id")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  hashtag Hashtag @relation(fields: [hashtagId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, hashtagId])
+  @@index([hashtagId])
+  @@map("message_hashtags")
+}
+
+/// 메시지 하트 (PUT/DELETE, 멱등)
+model MessageHeart {
   messageId String   @map("message_id")
   userId    String   @map("user_id")
-  text      String
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  message        Message   @relation("MessageReplies", fields: [messageId], references: [id])
-  user           User      @relation(fields: [userId], references: [id])
-  quotedMessages Message[] @relation("QuotedReply")
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([messageId])
+  @@id([messageId, userId])
+  @@index([userId])
+  @@map("message_hearts")
+}
+
+/// 후원자별 채팅방 마지막 읽음 (안 읽은 수·읽음 수 계산)
+model ChannelReadState {
+  userId            String   @map("user_id")
+  shelterId         String   @map("shelter_id")
+  lastReadMessageId String?  @map("last_read_message_id")
+  lastReadAt        DateTime @map("last_read_at") @db.Timestamptz(3)
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+
+  @@id([userId, shelterId])
+  @@index([shelterId, lastReadAt])
+  @@map("channel_read_states")
+}
+
+/// 후원자 → 보호소 답장 (보호소에게만 보임). 한도: 메시지당 기본 5회·100자, D+100마다 +1회·+10자
+model Reply {
+  id                String    @id // rpl_
+  messageId         String    @map("message_id")
+  shelterId         String    @map("shelter_id") // 답장 피드 조회용 (message.shelter_id 복사)
+  userId            String    @map("user_id")
+  text              String?
+  emoticonId        String?   @map("emoticon_id") // FK 없음 (이모티콘 기능 연결 전)
+  hiddenByShelterAt DateTime? @map("hidden_by_shelter_at") @db.Timestamptz(3) // 보호소가 숨김
+  hiddenAt          DateTime? @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  message        Message      @relation("MessageReplies", fields: [messageId], references: [id])
+  shelter        Shelter      @relation(fields: [shelterId], references: [id])
+  user           User         @relation(fields: [userId], references: [id])
+  quotedMessages Message[]    @relation("QuotedReply")
+  media          ReplyMedia[]
+
+  @@index([messageId, userId]) // 메시지당 답장 한도
+  @@index([shelterId, id]) // 답장 피드 커서
   @@index([userId, createdAt])
   @@map("replies")
 }
 
-/// 보호소 채널별 후원자 닉네임
+/// 답장 사진
+model ReplyMedia {
+  replyId   String @map("reply_id")
+  mediaId   String @map("media_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  reply Reply @relation(fields: [replyId], references: [id], onDelete: Cascade)
+  media Media @relation(fields: [mediaId], references: [id])
+
+  @@id([replyId, mediaId])
+  @@index([mediaId])
+  @@map("reply_media")
+}
+
+/// 보호소 채널별 후원자 닉네임 (채널 안에서 중복 불가, 30일 1회 변경). null이면 기본 닉네임 사용
 model ChannelNickname {
   userId    String   @map("user_id")
   shelterId String   @map("shelter_id")
-  nickname  String
+  nickname  String?
+  changedAt DateTime @default(now()) @map("changed_at") @db.Timestamptz(3)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -434,22 +1418,335 @@ model ChannelNickname {
   @@map("channel_nicknames")
 }
 
-/// 라이브 방송
+/// 라이브 방송 (LiveKit). 서버가 room_name으로 송출·시청 토큰을 발급하고, LiveKit 웹훅으로 상태·시청자 수를 반영.
+/// 현재 시청자 수는 Redis, 최고 동시 시청자·하트 수만 저장. 누적 시청자는 live_viewers 집계
 model Live {
-  id            String        @id // liv_
-  shelterId     String        @map("shelter_id")
-  title         String
-  status        LiveStatus    @default(SCHEDULED)
-  vodVisibility VodVisibility @default(SPONSORS_ONLY) @map("vod_visibility")
-  startedAt     DateTime?     @map("started_at") @db.Timestamptz(3)
-  endedAt       DateTime?     @map("ended_at") @db.Timestamptz(3)
-  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id               String        @id // liv_
+  shelterId        String        @map("shelter_id")
+  title            String
+  description      String?
+  status           LiveStatus    @default(SCHEDULED)
+  roomName         String        @unique @map("room_name") // LiveKit room
+  membersOnly      Boolean       @default(true) @map("members_only") // 후원자만 시청
+  saveVod          Boolean       @default(true) @map("save_vod")
+  vodVisibility    VodVisibility @default(SPONSORS_ONLY) @map("vod_visibility")
+  thumbnailMediaId String?       @map("thumbnail_media_id")
+  scheduledAt      DateTime?     @map("scheduled_at") @db.Timestamptz(3)
+  startedAt        DateTime?     @map("started_at") @db.Timestamptz(3)
+  endedAt          DateTime?     @map("ended_at") @db.Timestamptz(3)
+  publisherLeftAt  DateTime?     @map("publisher_left_at") @db.Timestamptz(3) // 송출 끊김 5분 지나면 자동 종료
+  peakViewers      Int           @default(0) @map("peak_viewers")
+  heartCount       Int           @default(0) @map("heart_count")
+  vodStatus        VodStatus     @default(NONE) @map("vod_status")
+  egressId         String?       @unique @map("egress_id") // LiveKit Egress ID
+  vodPlaylistKey   String?       @map("vod_playlist_key") // S3 HLS 플레이리스트 키
+  vodDurationMs    Int?          @map("vod_duration_ms")
+  vodExpiresAt     DateTime?     @map("vod_expires_at") @db.Timestamptz(3) // 종료 + 30일
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  shelter Shelter @relation(fields: [shelterId], references: [id])
+  shelter        Shelter       @relation(fields: [shelterId], references: [id])
+  thumbnailMedia Media?        @relation("LiveThumbnail", fields: [thumbnailMediaId], references: [id], onDelete: SetNull)
+  schedule       Schedule?
+  animals        LiveAnimal[]
+  hashtags       LiveHashtag[]
+  viewers        LiveViewer[]
+  kicks          LiveKick[]
+  clips          LiveClip[]
 
-  @@index([shelterId, status])
+  @@index([shelterId, status, id])
+  @@index([status, scheduledAt]) // 전체 라이브·예약 목록
+  @@index([vodStatus, vodExpiresAt]) // 보관 만료 정리
   @@map("lives")
+}
+
+/// 라이브에 태그한 동물
+model LiveAnimal {
+  liveId    String @map("live_id")
+  animalId  String @map("animal_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  live   Live   @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  animal Animal @relation(fields: [animalId], references: [id], onDelete: Cascade)
+
+  @@id([liveId, animalId])
+  @@index([animalId])
+  @@map("live_animals")
+}
+
+model LiveHashtag {
+  liveId    String @map("live_id")
+  hashtagId String @map("hashtag_id")
+
+  live    Live    @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  hashtag Hashtag @relation(fields: [hashtagId], references: [id], onDelete: Cascade)
+
+  @@id([liveId, hashtagId])
+  @@index([hashtagId])
+  @@map("live_hashtags")
+}
+
+/// 라이브 시청 기록 (사용자당 1행, 누적 시청자 수·멤버별 시청 수)
+model LiveViewer {
+  liveId        String   @map("live_id")
+  userId        String   @map("user_id")
+  firstJoinedAt DateTime @default(now()) @map("first_joined_at") @db.Timestamptz(3)
+  lastJoinedAt  DateTime @default(now()) @map("last_joined_at") @db.Timestamptz(3)
+
+  live Live @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([liveId, userId])
+  @@index([userId])
+  @@map("live_viewers")
+}
+
+/// 라이브 강퇴 (다시 입장 불가, LiveKit 참가자도 제거)
+model LiveKick {
+  liveId         String   @map("live_id")
+  userId         String   @map("user_id")
+  reason         String?
+  kickedByUserId String?  @map("kicked_by_user_id")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  live     Live  @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  user     User  @relation("LiveKickTarget", fields: [userId], references: [id], onDelete: Cascade)
+  kickedBy User? @relation("LiveKicker", fields: [kickedByUserId], references: [id], onDelete: SetNull)
+
+  @@id([liveId, userId])
+  @@index([userId])
+  @@map("live_kicks")
+}
+
+/// 하이라이트 클립 (다시보기 구간을 잘라 만든 영상)
+model LiveClip {
+  id              String         @id // lcp_
+  liveId          String         @map("live_id")
+  title           String
+  startOffsetMs   Int            @map("start_offset_ms")
+  endOffsetMs     Int            @map("end_offset_ms")
+  status          LiveClipStatus @default(PROCESSING)
+  storageKey      String?        @map("storage_key") // 완성된 영상 키 (URL은 키로 만든다)
+  createdByUserId String?        @map("created_by_user_id")
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  live      Live  @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("LiveClipCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([liveId, id])
+  @@map("live_clips")
+}
+
+/// LiveKit 웹훅 수신 기록 (event id로 중복 처리 방지)
+model LiveWebhookEvent {
+  id        String   @id // LiveKit 이벤트 ID
+  type      String // room_started, participant_left, egress_ended 등
+  liveId    String?  @map("live_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([liveId])
+  @@map("live_webhook_events")
+}
+
+// ─────────────────────────────────────────────
+// 차단·신고·제재
+// ─────────────────────────────────────────────
+
+enum ReportTargetType {
+  MESSAGE
+  REPLY
+  POST // 보호소 게시물
+  COMMUNITY_POST
+  COMMENT
+  ANIMAL
+  LIVE
+  LIVE_CHAT // 저장하지 않는 라이브 채팅 → target_preview 스냅샷
+  USER
+}
+
+enum ReportReason {
+  ABUSE
+  SPAM
+  SEXUAL
+  PRIVACY // 개인정보 노출
+  FAKE_ADOPTION // 허위 입양·분양
+  ANIMAL_ABUSE // 학대 의심
+  MONEY_REQUEST // 금전 요구
+  MISINFORMATION // 허위 정보
+  ETC
+}
+
+enum ReportStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+enum ReportContentAction {
+  NONE
+  HIDE
+  RESTORE // 자동 숨김 해제
+}
+
+/// 제재 단계: 경고 → 기간 정지 → 영구 정지
+enum SanctionType {
+  WARN
+  SUSPEND
+  BAN
+}
+
+/// 정지 시 막을 기능
+enum SanctionRestriction {
+  COMMUNITY
+  REPLY
+  ADOPTION_APPLY
+  LIVE_CHAT
+}
+
+enum AppealStatus {
+  PENDING
+  ACCEPTED // 제재 해제
+  REJECTED
+}
+
+/// 사용자 차단 (서로의 글·댓글·라이브 채팅 숨김, 팔로우 해제)
+model UserBlock {
+  blockerId String   @map("blocker_id")
+  blockedId String   @map("blocked_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  blocker User @relation("BlocksGiven", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("BlocksReceived", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+  @@map("user_blocks")
+}
+
+/// 보호소의 후원자 차단 (답장·댓글·라이브 채팅 불가, 후원은 유지)
+model ShelterBlock {
+  shelterId String   @map("shelter_id")
+  userId    String   @map("user_id")
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([shelterId, userId])
+  @@index([userId])
+  @@map("shelter_blocks")
+}
+
+/// 신고 건 (같은 대상 신고를 한 건으로 묶음). report_count 5 이상이면 자동 숨김 후 운영자 검토
+model Report {
+  id             String               @id // rpt_
+  targetType     ReportTargetType     @map("target_type")
+  targetId       String               @map("target_id")
+  targetUserId   String?              @map("target_user_id") // 대상 작성자 (제재 대상)
+  targetPreview  String?              @map("target_preview") // 신고 시점 내용 스냅샷
+  reason         ReportReason // 가장 최근 신고 사유
+  reportCount    Int                  @default(0) @map("report_count")
+  status         ReportStatus         @default(OPEN)
+  autoHiddenAt   DateTime?            @map("auto_hidden_at") @db.Timestamptz(3)
+  contentAction  ReportContentAction? @map("content_action")
+  memo           String? // 운영자 메모
+  notifyReporter Boolean              @default(true) @map("notify_reporter")
+  resolverUserId String?              @map("resolver_user_id")
+  resolvedAt     DateTime?            @map("resolved_at") @db.Timestamptz(3)
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  targetUser User?         @relation("ReportTargetUser", fields: [targetUserId], references: [id], onDelete: SetNull)
+  resolver   User?         @relation("ReportResolver", fields: [resolverUserId], references: [id], onDelete: SetNull)
+  entries    ReportEntry[]
+  sanctions  Sanction[]
+
+  @@unique([targetType, targetId]) // 처리 후 다시 신고되면 같은 건을 다시 연다
+  @@index([status, id])
+  @@index([targetUserId])
+  @@map("reports")
+}
+
+/// 개별 신고 (같은 사람이 같은 대상을 두 번 신고 불가 → ALREADY_REPORTED)
+model ReportEntry {
+  id             String       @id // rpe_
+  reportId       String       @map("report_id")
+  reporterUserId String       @map("reporter_user_id")
+  reason         ReportReason
+  detail         String?
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  report   Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  reporter User   @relation("ReportEntryReporter", fields: [reporterUserId], references: [id])
+
+  @@unique([reportId, reporterUserId])
+  @@index([reporterUserId])
+  @@map("report_entries")
+}
+
+/// 사용자 제재. users.status·suspended_until은 현재 상태 캐시, 기능 제한은 진행 중 제재의 restrictions로 판단
+model Sanction {
+  id               String                @id // snc_
+  userId           String                @map("user_id")
+  type             SanctionType
+  restrictions     SanctionRestriction[] // 비어 있으면 전체 제한 (SUSPEND·BAN)
+  reason           String
+  reportId         String?               @map("report_id")
+  startsAt         DateTime              @default(now()) @map("starts_at") @db.Timestamptz(3)
+  endsAt           DateTime?             @map("ends_at") @db.Timestamptz(3) // null이면 영구 (WARN은 기간 없음)
+  issuedByUserId   String?               @map("issued_by_user_id")
+  liftedAt         DateTime?             @map("lifted_at") @db.Timestamptz(3) // 조기 해제
+  liftedByUserId   String?               @map("lifted_by_user_id")
+  appealText       String?               @map("appeal_text") // 이의 신청 (제재당 1회)
+  appealedAt       DateTime?             @map("appealed_at") @db.Timestamptz(3)
+  appealStatus     AppealStatus?         @map("appeal_status")
+  appealResponse   String?               @map("appeal_response")
+  appealResolvedAt DateTime?             @map("appeal_resolved_at") @db.Timestamptz(3)
+  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user     User    @relation("SanctionTarget", fields: [userId], references: [id])
+  report   Report? @relation(fields: [reportId], references: [id], onDelete: SetNull)
+  issuedBy User?   @relation("SanctionIssuer", fields: [issuedByUserId], references: [id], onDelete: SetNull)
+  liftedBy User?   @relation("SanctionLifter", fields: [liftedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([appealStatus])
+  @@map("sanctions")
+}
+
+// ─────────────────────────────────────────────
+// 고객센터
+// ─────────────────────────────────────────────
+
+enum InquiryStatus {
+  OPEN // 답변 대기
+  ANSWERED // 답변 완료
+  CLOSED
+}
+
+/// 1:1 문의 (POST /inquiries, GET /inquiries/me)
+model Inquiry {
+  id               String        @id // inq_
+  userId           String        @map("user_id")
+  category         String // 문의 유형 (결제·계정·보호소·기타 등)
+  title            String
+  body             String
+  status           InquiryStatus @default(OPEN)
+  answer           String?
+  answeredByUserId String?       @map("answered_by_user_id")
+  answeredAt       DateTime?     @map("answered_at") @db.Timestamptz(3)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User  @relation("InquiryAuthor", fields: [userId], references: [id])
+  answeredBy User? @relation("InquiryAnswerer", fields: [answeredByUserId], references: [id], onDelete: SetNull)
+
+  @@index([userId, id])
+  @@index([status, id])
+  @@map("inquiries")
 }
 
 // ─────────────────────────────────────────────
@@ -471,6 +1768,19 @@ enum EmoticonSetStatus {
 enum PostType {
   SHELTER // 보호소 게시물
   COMMUNITY // 커뮤니티 글
+}
+
+enum CommunityBoard {
+  ADOPTION_REVIEW // 입양 후기
+  FOSTER // 임시보호 정보
+  FREE // 자유
+}
+
+enum ScheduleType {
+  ADOPTION_DAY // 입양 행사
+  VOLUNTEER // 봉사 모집
+  LIVE // 예약 라이브
+  ETC
 }
 
 /// 보호소 이모티콘 세트
@@ -518,45 +1828,121 @@ model EmoticonPurchase {
   @@map("emoticon_purchases")
 }
 
-/// 게시물 (보호소 게시물 / 커뮤니티 글)
+/// 게시물. SHELTER = 보호소 게시물(pst_, 그 보호소 후원자에게만), COMMUNITY = 커뮤니티 글(cpt_).
+/// 좋아요·댓글 API는 공통. like_count는 인기순 정렬용 카운터, 댓글 수는 집계
 model Post {
-  id           String   @id // pst_
-  authorUserId String   @map("author_user_id")
-  shelterId    String?  @map("shelter_id") // type = SHELTER일 때
+  id           String          @id // pst_ (보호소 게시물) / cpt_ (커뮤니티 글)
+  authorUserId String          @map("author_user_id")
+  shelterId    String?         @map("shelter_id") // SHELTER: 작성 보호소, COMMUNITY: 태그한 보호소
+  animalId     String?         @map("animal_id") // 태그한 동물
   type         PostType
-  board        String? // 커뮤니티 게시판 (기능명세서 확정 후 enum 전환)
-  text         String
-  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  board        CommunityBoard? // COMMUNITY만
+  text         String // 최대 2,000자
+  isNotice     Boolean         @default(false) @map("is_notice") // SHELTER 공지 탭
+  isPinned     Boolean         @default(false) @map("is_pinned") // 채널당 1개 (서비스에서 기존 고정 해제)
+  likeCount    Int             @default(0) @map("like_count")
+  viewCount    Int             @default(0) @map("view_count")
+  hiddenAt     DateTime?       @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
+  deletedAt    DateTime?       @map("deleted_at") @db.Timestamptz(3)
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  author   User      @relation(fields: [authorUserId], references: [id])
-  shelter  Shelter?  @relation(fields: [shelterId], references: [id])
+  author   User          @relation(fields: [authorUserId], references: [id])
+  shelter  Shelter?      @relation(fields: [shelterId], references: [id])
+  animal   Animal?       @relation(fields: [animalId], references: [id], onDelete: SetNull)
+  media    PostMedia[]
+  hashtags PostHashtag[]
+  likes    PostLike[]
   comments Comment[]
 
-  @@index([type, board, createdAt])
-  @@index([shelterId, createdAt])
-  @@index([authorUserId])
+  @@index([shelterId, type, id]) // 보호소 게시물 목록·채널 태그 글
+  @@index([type, board, id]) // 커뮤니티 목록 커서
+  @@index([type, likeCount]) // 인기순
+  @@index([authorUserId, type, id])
+  @@index([animalId])
   @@map("posts")
 }
 
-/// 댓글 (parent_comment_id로 대댓글)
+/// 게시물 사진·영상 (최대 10개)
+model PostMedia {
+  postId    String @map("post_id")
+  mediaId   String @map("media_id")
+  sortOrder Int    @default(0) @map("sort_order")
+
+  post  Post  @relation(fields: [postId], references: [id], onDelete: Cascade)
+  media Media @relation(fields: [mediaId], references: [id])
+
+  @@id([postId, mediaId])
+  @@index([mediaId])
+  @@map("post_media")
+}
+
+model PostHashtag {
+  postId    String   @map("post_id")
+  hashtagId String   @map("hashtag_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3) // 인기 해시태그 집계 기간
+
+  post    Post    @relation(fields: [postId], references: [id], onDelete: Cascade)
+  hashtag Hashtag @relation(fields: [hashtagId], references: [id], onDelete: Cascade)
+
+  @@id([postId, hashtagId])
+  @@index([hashtagId, createdAt])
+  @@map("post_hashtags")
+}
+
+/// 게시물 좋아요 (PUT/DELETE, 멱등)
+model PostLike {
+  postId    String   @map("post_id")
+  userId    String   @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([postId, userId])
+  @@index([userId, createdAt]) // 내가 좋아요한 글
+  @@map("post_likes")
+}
+
+/// 댓글 (대댓글 1단계). 대댓글이 있으면 deleted_at만 찍어 "삭제된 댓글입니다"로 표시
 model Comment {
-  id              String   @id // cmt_
-  postId          String   @map("post_id")
-  userId          String   @map("user_id")
-  parentCommentId String?  @map("parent_comment_id")
-  text            String
-  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id              String    @id // cmt_
+  postId          String    @map("post_id")
+  userId          String    @map("user_id")
+  shelterId       String?   @map("shelter_id") // 보호소로 쓴 댓글 (상단 강조)
+  parentCommentId String?   @map("parent_comment_id")
+  text            String // 최대 500자
+  emoticonId      String?   @map("emoticon_id") // FK 없음 (이모티콘 기능 연결 전)
+  hiddenAt        DateTime? @map("hidden_at") @db.Timestamptz(3) // 신고로 숨김
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  post    Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
-  user    User      @relation(fields: [userId], references: [id])
-  parent  Comment?  @relation("CommentReplies", fields: [parentCommentId], references: [id])
-  replies Comment[] @relation("CommentReplies")
+  post    Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user    User          @relation(fields: [userId], references: [id])
+  shelter Shelter?      @relation(fields: [shelterId], references: [id])
+  parent  Comment?      @relation("CommentReplies", fields: [parentCommentId], references: [id])
+  replies Comment[]     @relation("CommentReplies")
+  likes   CommentLike[]
 
-  @@index([postId, createdAt])
+  @@index([postId, parentCommentId, id]) // 댓글·대댓글 커서
   @@index([parentCommentId])
+  @@index([userId])
   @@map("comments")
+}
+
+/// 댓글 좋아요 (PUT/DELETE, 멱등)
+model CommentLike {
+  commentId String   @map("comment_id")
+  userId    String   @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  comment Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([commentId, userId])
+  @@index([userId])
+  @@map("comment_likes")
 }
 
 /// 팔로우 (사용자 → 사용자)
@@ -571,4 +1957,23 @@ model Follow {
   @@id([followerId, followingId])
   @@index([followingId])
   @@map("follows")
+}
+
+/// 보호소 일정 (예약 라이브는 live_id로 연결해 자동 포함)
+model Schedule {
+  id        String       @id // sch_
+  shelterId String       @map("shelter_id")
+  title     String
+  type      ScheduleType
+  startAt   DateTime     @map("start_at") @db.Timestamptz(3)
+  endAt     DateTime?    @map("end_at") @db.Timestamptz(3)
+  liveId    String?      @unique @map("live_id")
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  shelter Shelter @relation(fields: [shelterId], references: [id], onDelete: Cascade)
+  live    Live?   @relation(fields: [liveId], references: [id], onDelete: Cascade)
+
+  @@index([shelterId, startAt])
+  @@map("schedules")
 }
