@@ -95,6 +95,30 @@ export class UsersRepository {
     await this.prisma.user.update({ where: { id }, data });
   }
 
+  findMarketingAgreedAt(id: string): Promise<{ marketingAgreedAt: Date | null } | null> {
+    return this.prisma.user.findUnique({ where: { id }, select: { marketingAgreedAt: true } });
+  }
+
+  /** 마케팅 수신 동의. 이미 동의했으면 처음 동의 시각을 유지한다 */
+  async agreeMarketing(id: string, at: Date): Promise<void> {
+    await this.prisma.user.updateMany({
+      where: { id, marketingAgreedAt: null },
+      data: { marketingAgreedAt: at },
+    });
+  }
+
+  async withdrawMarketing(id: string): Promise<void> {
+    await this.prisma.user.update({ where: { id }, data: { marketingAgreedAt: null } });
+  }
+
+  async findMarketingAgreedIds(ids: string[]): Promise<string[]> {
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: ids }, marketingAgreedAt: { not: null } },
+      select: { id: true },
+    });
+    return users.map((user) => user.id);
+  }
+
   async requestWithdrawal(
     id: string,
     requestedAt: Date,

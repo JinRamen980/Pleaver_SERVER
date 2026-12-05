@@ -59,6 +59,10 @@ describe('UsersService', () => {
     requestWithdrawal: vi.fn(),
     cancelWithdrawal: vi.fn(),
     hasUnsettledRevenue: vi.fn(),
+    findMarketingAgreedAt: vi.fn(),
+    agreeMarketing: vi.fn(),
+    withdrawMarketing: vi.fn(),
+    findMarketingAgreedIds: vi.fn(),
   };
   const media = { getOwnedMedia: vi.fn(), attach: vi.fn(), urlFor: vi.fn() };
 
@@ -275,6 +279,22 @@ describe('UsersService', () => {
       expect(me.profileImageUrl).toBe('https://cdn.example.com/profile/a.jpg');
       expect(me.authProviders).toEqual([{ provider: 'kakao', email: 'fan@kakao.com' }]);
       expect(me.email).toBe('fan@kakao.com');
+    });
+  });
+
+  describe('마케팅 수신 동의', () => {
+    it('동의하면 동의 시각을 남기고, 거부하면 지운다', async () => {
+      await service.setMarketingAgreement('usr_1', true, NOW);
+      expect(repo.agreeMarketing).toHaveBeenCalledWith('usr_1', NOW);
+      await service.setMarketingAgreement('usr_1', false, NOW);
+      expect(repo.withdrawMarketing).toHaveBeenCalledWith('usr_1');
+    });
+
+    it('동의 시각이 있으면 동의한 것으로 본다', async () => {
+      repo.findMarketingAgreedAt.mockResolvedValue({ marketingAgreedAt: NOW });
+      expect(await service.isMarketingAgreed('usr_1')).toBe(true);
+      repo.findMarketingAgreedAt.mockResolvedValue({ marketingAgreedAt: null });
+      expect(await service.isMarketingAgreed('usr_1')).toBe(false);
     });
   });
 

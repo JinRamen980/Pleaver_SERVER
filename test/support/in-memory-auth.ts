@@ -204,6 +204,10 @@ export const createUsersRepositoryFake = (store: InMemoryStore) => ({
     return Promise.resolve();
   },
   hasUnsettledRevenue: () => Promise.resolve(false),
+  findMarketingAgreedAt: () => Promise.resolve({ marketingAgreedAt: null }),
+  agreeMarketing: () => Promise.resolve(),
+  withdrawMarketing: () => Promise.resolve(),
+  findMarketingAgreedIds: () => Promise.resolve([]),
 });
 
 const createProvider = (store: InMemoryStore, userId: string, provider: NewAuthProvider) => {

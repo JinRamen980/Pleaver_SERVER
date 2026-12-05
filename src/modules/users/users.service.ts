@@ -179,6 +179,28 @@ export class UsersService {
     return this.getMe(userId);
   }
 
+  /** 마케팅 수신 동의 여부 (알림 설정의 marketing) */
+  async isMarketingAgreed(userId: string): Promise<boolean> {
+    const user = await this.usersRepository.findMarketingAgreedAt(userId);
+    if (!user) throw new AppException(ErrorCode.USER_NOT_FOUND);
+    return user.marketingAgreedAt !== null;
+  }
+
+  /** 마케팅 수신 동의 변경 (users.marketing_agreed_at) */
+  async setMarketingAgreement(userId: string, agreed: boolean, now = new Date()): Promise<void> {
+    if (agreed) {
+      await this.usersRepository.agreeMarketing(userId, now);
+    } else {
+      await this.usersRepository.withdrawMarketing(userId);
+    }
+  }
+
+  /** 마케팅 푸시를 받을 수 있는(수신 동의한) 사용자 */
+  async findMarketingAgreedUserIds(userIds: string[]): Promise<string[]> {
+    if (!userIds.length) return [];
+    return this.usersRepository.findMarketingAgreedIds([...new Set(userIds)]);
+  }
+
   /**
    * 탈퇴 요청: 30일 유예 후 삭제(삭제 배치는 별도). 유예 중에는 인증 가드가 요청을 막고,
    * 다시 로그인하면 취소된다. 진행 중인 정기 후원 해지 예약은 sponsorships 모듈 몫이다.
