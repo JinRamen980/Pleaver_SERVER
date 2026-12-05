@@ -165,7 +165,9 @@ enum DevicePlatform {
 }
 
 /// 사용자 (후원자·보호소 운영자·운영자).
-/// 가입 정보 입력(onboarded_at) 전에는 nickname이 비어 있다. 탈퇴는 30일 유예 후 deleted_at 소프트 삭제
+/// 가입 정보 입력(onboarded_at) 전에는 nickname이 비어 있다. 탈퇴는 30일 유예 후 deleted_at 소프트 삭제.
+/// 유예 중 로그인하면 탈퇴가 취소된다. 유예가 끝나면 최종 삭제 배치가 deleted_at을 찍고 auth_providers·세션·기기를 지우고
+/// nickname·프로필·생일 등을 비워(익명화) 같은 소셜 계정·닉네임으로 다시 가입할 수 있게 한다. 결제 기록 보관을 위해 행은 남긴다
 model User {
   id                     String     @id // usr_
   nickname               String?    @unique // 2~12자, 전체 중복 불가
@@ -412,7 +414,8 @@ model Shelter {
   @@map("shelters")
 }
 
-/// 보호소 입점 신청. 진행 중(PENDING·REVIEWING·SITE_CHECK·NEEDS_REVISION) 신청은 사용자당 1건 (서비스에서 검사)
+/// 보호소 입점 신청. 진행 중(PENDING·REVIEWING·SITE_CHECK·NEEDS_REVISION) 신청은 사용자당 1건.
+/// 서비스가 트랜잭션에서 신청자 users 행을 SELECT ... FOR UPDATE로 잠근 뒤 검사·생성해 동시 제출을 직렬화한다
 model ShelterApplication {
   id                     String                   @id // app_
   userId                 String                   @map("user_id")
@@ -550,6 +553,7 @@ enum SponsorshipStatus {
 }
 
 enum PaymentStatus {
+  PENDING // 결제 요청 전 기록 (pg_payment_id 선점). 응답·웹훅·재조회로 확정
   PAID // 결제 완료
   FAILED // 결제 실패
   CANCELLED // 결제 취소
@@ -585,7 +589,8 @@ model SponsorshipProduct {
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  sponsorships Sponsorship[]
+  sponsorships        Sponsorship[] @relation("SponsorshipProduct")
+  pendingSponsorships Sponsorship[] @relation("SponsorshipPendingProduct")
 
   @@map("sponsorship_products")
 }
@@ -636,20 +641,24 @@ model Sponsorship {
   createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user       User               @relation(fields: [userId], references: [id])
-  shelter    Shelter            @relation(fields: [shelterId], references: [id])
-  product    SponsorshipProduct @relation(fields: [productId], references: [id])
-  billingKey BillingKey?        @relation(fields: [billingKeyId], references: [id], onDelete: SetNull)
-  payments   Payment[]
+  user           User                @relation(fields: [userId], references: [id])
+  shelter        Shelter             @relation(fields: [shelterId], references: [id])
+  product        SponsorshipProduct  @relation("SponsorshipProduct", fields: [productId], references: [id])
+  pendingProduct SponsorshipProduct? @relation("SponsorshipPendingProduct", fields: [pendingProductId], references: [id], onDelete: SetNull)
+  billingKey     BillingKey?         @relation(fields: [billingKeyId], references: [id], onDelete: SetNull)
+  payments       Payment[]
 
   @@unique([userId, shelterId])
-  @@index([shelterId, status, startedAt]) // 멤버 목록·통계
+  @@index([shelterId, status, id]) // 멤버 목록 (공통 커서: id < cursor ORDER BY id DESC)
+  @@index([shelterId, status, startedAt]) // 후원 기간별 통계
   @@index([status, nextBillingAt]) // 정기 결제 스케줄
   @@index([billingKeyId])
   @@map("sponsorships")
 }
 
 /// 결제 내역 (결제 1회 = 1행). pg_payment_id는 서버가 만든 PortOne paymentId로 결제·웹훅 멱등성 보장.
+/// PortOne 결제 요청 전에 pg_payment_id를 선점한 PENDING 행을 먼저 만들고(트랜잭션 안에서 HTTP 대기 금지),
+/// 응답·웹훅·재조회로 PAID/FAILED를 확정한다. 재시도(BullMQ)는 같은 pg_payment_id를 다시 써서 이중 결제를 막는다.
 /// 결제 기록은 탈퇴 후에도 5년 보관
 model Payment {
   id               String        @id // pay_
@@ -661,7 +670,7 @@ model Payment {
   amount           Int // 결제액 (부가세 포함, 원)
   vat              Int // 부가세 (원)
   pgFee            Int           @default(0) @map("pg_fee") // PG 수수료 (원)
-  status           PaymentStatus
+  status           PaymentStatus @default(PENDING)
   attempt          Int           @default(1) // 같은 주기 재시도 회차
   periodStart      DateTime?     @map("period_start") @db.Timestamptz(3) // 이 결제가 덮는 후원 기간
   periodEnd        DateTime?     @map("period_end") @db.Timestamptz(3)
@@ -682,6 +691,7 @@ model Payment {
   sponsorship Sponsorship? @relation(fields: [sponsorshipId], references: [id], onDelete: SetNull)
   settlement  Settlement?  @relation(fields: [settlementId], references: [id], onDelete: SetNull)
 
+  @@unique([sponsorshipId, periodStart, attempt]) // 같은 주기·회차 이중 결제 방지 (정기 결제는 period_start를 항상 채운다)
   @@index([userId, id])
   @@index([sponsorshipId, id])
   @@index([shelterId, paidAt]) // 월 정산·후원금 추이
@@ -802,17 +812,18 @@ model SettlementLog {
   @@map("settlement_logs")
 }
 
-/// Idempotency-Key 헤더 처리 결과 (정산 지급·일괄 지급 등). 같은 키로 다시 오면 저장한 응답을 돌려준다
+/// Idempotency-Key 헤더 처리 결과 (정산 지급·일괄 지급 등). 같은 사용자가 같은 키로 다시 오면 저장한 응답을 돌려준다.
+/// 키는 요청한 사용자 단위로 나뉜다 (인증된 요청에서만 받는다). status_code가 null이면 처리 중이라 동시 요청은 409
 model IdempotencyKey {
   scope        String // 예: settlement-payout, settlement-batch-payout
   key          String
-  userId       String?  @map("user_id")
+  userId       String   @map("user_id") // 요청한 사용자 (@CurrentUser)
   requestHash  String   @map("request_hash") // 같은 키에 다른 요청이면 거부
   statusCode   Int?     @map("status_code")
   responseBody Json?    @map("response_body")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  @@id([scope, key])
+  @@id([scope, userId, key])
   @@index([createdAt]) // 오래된 키 정리
   @@map("idempotency_keys")
 }
@@ -1040,8 +1051,11 @@ model AnimalAlert {
   @@map("animal_alerts")
 }
 
-/// 입양 신청서. 만 19세 이상, 같은 동물에 진행 중 신청은 사용자당 1건 (서비스에서 검사).
-/// 대기 순번(queuePosition)은 같은 동물의 진행 중 신청을 created_at 순으로 계산
+/// 입양 신청서. 만 19세 이상, 같은 동물에 진행 중 신청은 사용자당 1건.
+/// 서비스가 트랜잭션에서 신청자 users 행을 SELECT ... FOR UPDATE로 잠근 뒤 검사·생성해 동시 제출을 직렬화한다.
+/// 대기 순번(queuePosition)은 같은 동물의 진행 중 신청을 created_at 순으로 계산.
+/// 휴대폰 번호는 계좌번호처럼 암호화해 저장한다. 끝난 신청서(ADOPTED·REJECTED·CLOSED·CANCELED)는
+/// 개인정보 처리방침의 보관 기간이 지나면 파기 배치가 phone_encrypted를 null로 지운다
 model AdoptionApplication {
   id                            String                    @id // aap_
   animalId                      String                    @map("animal_id")
@@ -1049,7 +1063,8 @@ model AdoptionApplication {
   userId                        String                    @map("user_id")
   status                        AdoptionApplicationStatus @default(SUBMITTED)
   applicantName                 String                    @map("applicant_name")
-  phone                         String // 로그 금지
+  phoneEncrypted                String?                   @map("phone_encrypted") // 암호화 저장, 로그 금지. 제출 때 필수, 파기 후 null
+  phoneLast4                    String                    @map("phone_last4") // 화면 표시용
   birthDate                     DateTime                  @map("birth_date") @db.Date
   region                        String // 거주 지역
   housingType                   HousingType               @map("housing_type")

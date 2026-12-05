@@ -1,7 +1,7 @@
 -- 1·2·3차 기능 스키마 (이슈 #5). `prisma migrate diff --from-schema <develop 스키마> --to-schema prisma/schema.prisma --script`로 생성.
 -- 직접 고친 부분: enum 교체(AlterEnum) 블록에서 이 마이그레이션이 뒤에서 새로 만드는 테이블·컬럼
 --   (shelter_applications.operation_type, settlement_logs, animal_alerts, animal_status_histories, adoptions.status_before_adoption)을
---   바꾸려던 ALTER 6줄을 지웠다. 해당 컬럼은 아래 CREATE/ADD에서 새 enum 타입으로 만들어진다.
+--   바꾸려던 ALTER 7줄을 지웠다. 해당 컬럼은 아래 CREATE/ADD에서 새 enum 타입으로 만들어진다.
 -- 전제: 출시 전이라 기존 테이블이 비어 있다. 데이터가 있으면 enum 값 변경·NOT NULL 컬럼 추가가 실패한다.
 -- 검증: 빈 DB에 init + 이 마이그레이션 적용(migrate deploy) 후 schema.prisma와 diff 결과 없음.
 
@@ -30,7 +30,7 @@ CREATE TYPE "ShelterDocumentType" AS ENUM ('DESIGNATION_CERTIFICATE', 'BUSINESS_
 CREATE TYPE "ShelterAdminStatus" AS ENUM ('NORMAL', 'WARNED', 'SUSPENDED');
 
 -- CreateEnum
-CREATE TYPE "PaymentStatus" AS ENUM ('PAID', 'FAILED', 'CANCELLED', 'REFUNDED');
+CREATE TYPE "PaymentStatus" AS ENUM ('PENDING', 'PAID', 'FAILED', 'CANCELLED', 'REFUNDED');
 
 -- CreateEnum
 CREATE TYPE "WebhookEventStatus" AS ENUM ('RECEIVED', 'PROCESSED', 'FAILED');
@@ -355,7 +355,8 @@ ADD COLUMN     "family_members" INTEGER NOT NULL,
 ADD COLUMN     "housing_ownership" "HousingOwnership" NOT NULL,
 ADD COLUMN     "housing_type" "HousingType" NOT NULL,
 ADD COLUMN     "pet_allowed" BOOLEAN NOT NULL,
-ADD COLUMN     "phone" TEXT NOT NULL,
+ADD COLUMN     "phone_encrypted" TEXT,
+ADD COLUMN     "phone_last4" TEXT NOT NULL,
 ADD COLUMN     "reason" TEXT NOT NULL,
 ADD COLUMN     "region" TEXT NOT NULL,
 ADD COLUMN     "reject_message" TEXT,
@@ -622,7 +623,7 @@ CREATE TABLE "payments" (
     "amount" INTEGER NOT NULL,
     "vat" INTEGER NOT NULL,
     "pg_fee" INTEGER NOT NULL DEFAULT 0,
-    "status" "PaymentStatus" NOT NULL,
+    "status" "PaymentStatus" NOT NULL DEFAULT 'PENDING',
     "attempt" INTEGER NOT NULL DEFAULT 1,
     "period_start" TIMESTAMPTZ(3),
     "period_end" TIMESTAMPTZ(3),
@@ -710,13 +711,13 @@ CREATE TABLE "settlement_logs" (
 CREATE TABLE "idempotency_keys" (
     "scope" TEXT NOT NULL,
     "key" TEXT NOT NULL,
-    "user_id" TEXT,
+    "user_id" TEXT NOT NULL,
     "request_hash" TEXT NOT NULL,
     "status_code" INTEGER,
     "response_body" JSONB,
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT "idempotency_keys_pkey" PRIMARY KEY ("scope","key")
+    CONSTRAINT "idempotency_keys_pkey" PRIMARY KEY ("scope","user_id","key")
 );
 
 -- CreateTable
@@ -1171,6 +1172,9 @@ CREATE INDEX "payments_status_paid_at_idx" ON "payments"("status", "paid_at");
 CREATE INDEX "payments_settlement_id_idx" ON "payments"("settlement_id");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "payments_sponsorship_id_period_start_attempt_key" ON "payments"("sponsorship_id", "period_start", "attempt");
+
+-- CreateIndex
 CREATE INDEX "payment_webhook_events_pg_payment_id_idx" ON "payment_webhook_events"("pg_payment_id");
 
 -- CreateIndex
@@ -1348,6 +1352,9 @@ CREATE INDEX "shelter_applications_status_id_idx" ON "shelter_applications"("sta
 CREATE UNIQUE INDEX "devices_user_id_client_device_id_key" ON "devices"("user_id", "client_device_id");
 
 -- CreateIndex
+CREATE INDEX "sponsorships_shelter_id_status_id_idx" ON "sponsorships"("shelter_id", "status", "id");
+
+-- CreateIndex
 CREATE INDEX "sponsorships_shelter_id_status_started_at_idx" ON "sponsorships"("shelter_id", "status", "started_at");
 
 -- CreateIndex
@@ -1511,6 +1518,9 @@ ALTER TABLE "billing_keys" ADD CONSTRAINT "billing_keys_user_id_fkey" FOREIGN KE
 
 -- AddForeignKey
 ALTER TABLE "sponsorships" ADD CONSTRAINT "sponsorships_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "sponsorship_products"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "sponsorships" ADD CONSTRAINT "sponsorships_pending_product_id_fkey" FOREIGN KEY ("pending_product_id") REFERENCES "sponsorship_products"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "sponsorships" ADD CONSTRAINT "sponsorships_billing_key_id_fkey" FOREIGN KEY ("billing_key_id") REFERENCES "billing_keys"("id") ON DELETE SET NULL ON UPDATE CASCADE;
