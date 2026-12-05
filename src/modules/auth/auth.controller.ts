@@ -86,7 +86,11 @@ export class AuthController {
     return this.authService.resetPassword(dto);
   }
 
-  /** 토큰 재발급 (Refresh Token Rotation) */
+  /**
+   * 토큰 재발급 (Refresh Token Rotation). 이미 쓴 토큰이 교체 후 10초 안에 다시 오면(여러 탭 · 재시도)
+   * 세션을 유지한 채 401 INVALID_REFRESH_TOKEN, 그 뒤에 오면 탈취로 보고 모든 세션을 폐기하고
+   * 401 REFRESH_TOKEN_REUSED. 웹은 재발급을 탭 간 한 번만 실행(Web Locks)하는 것을 권장한다
+   */
   @Post('token/refresh')
   @HttpCode(HttpStatus.OK)
   @ApiErrorResponse(

@@ -425,18 +425,29 @@ describe('AuthService', () => {
       expect(result.refreshToken).toBe('rt_next');
     });
 
-    it('이미 쓴 토큰이 다시 오면 모든 세션을 폐기하고 REFRESH_TOKEN_REUSED', async () => {
-      repo.findRefreshToken.mockResolvedValue(storedToken({ usedAt: EARLIER }));
+    it('유예(10초)가 지나 이미 쓴 토큰이 다시 오면 모든 세션을 폐기하고 REFRESH_TOKEN_REUSED', async () => {
+      repo.findRefreshToken.mockResolvedValue(
+        storedToken({ usedAt: new Date(NOW.getTime() - 10_001) }),
+      );
       await expectError(service.refresh('rt_x', NOW), 'REFRESH_TOKEN_REUSED');
       expect(repo.revokeAllSessions).toHaveBeenCalledWith('usr_1', NOW);
       expect(repo.rotateRefreshToken).not.toHaveBeenCalled();
     });
 
-    it('동시에 같은 토큰으로 재발급해 교체에 실패해도 재사용으로 본다', async () => {
+    it('교체된 지 10초 안에 다시 오면 세션을 폐기하지 않고 INVALID_REFRESH_TOKEN (여러 탭)', async () => {
+      repo.findRefreshToken.mockResolvedValue(
+        storedToken({ usedAt: new Date(NOW.getTime() - 10_000) }),
+      );
+      await expectError(service.refresh('rt_x', NOW), 'INVALID_REFRESH_TOKEN');
+      expect(repo.revokeAllSessions).not.toHaveBeenCalled();
+      expect(repo.rotateRefreshToken).not.toHaveBeenCalled();
+    });
+
+    it('동시 요청에 져서 교체에 실패하면 세션을 폐기하지 않고 INVALID_REFRESH_TOKEN', async () => {
       repo.findRefreshToken.mockResolvedValue(storedToken());
       repo.rotateRefreshToken.mockResolvedValue(false);
-      await expectError(service.refresh('rt_x', NOW), 'REFRESH_TOKEN_REUSED');
-      expect(repo.revokeAllSessions).toHaveBeenCalled();
+      await expectError(service.refresh('rt_x', NOW), 'INVALID_REFRESH_TOKEN');
+      expect(repo.revokeAllSessions).not.toHaveBeenCalled();
     });
 
     it('만료되거나 폐기된 세션이면 INVALID_REFRESH_TOKEN', async () => {

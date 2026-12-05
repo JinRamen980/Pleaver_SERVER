@@ -238,7 +238,7 @@ describe('인증 · 회원 (e2e)', () => {
     await http().post('/auth/email/login').send({ email, password: 'V1ctim@pw' }).expect(200);
   });
 
-  it('토큰 재발급: Rotation, 이미 쓴 토큰이 오면 모든 세션 폐기', async () => {
+  it('토큰 재발급: Rotation, 유예(10초)가 지나 이미 쓴 토큰이 오면 모든 세션 폐기', async () => {
     const login = await http()
       .post('/auth/email/login')
       .send({ email: 'fan@example.com', password: 'P@ssw0rd!' })
@@ -253,16 +253,33 @@ describe('인증 · 회원 (e2e)', () => {
     expect(refreshed.body.refreshToken).not.toBe(first);
     expect(refreshed.body).not.toHaveProperty('isNewUser');
 
-    const reused = await http()
+    // 다른 탭이 같은 토큰으로 바로 재발급: 401이지만 세션은 그대로
+    const sameMoment = await http()
       .post('/auth/token/refresh')
       .send({ refreshToken: first })
       .expect(401);
-    expect(reused.body.code).toBe('REFRESH_TOKEN_REUSED');
+    expect(sameMoment.body.code).toBe('INVALID_REFRESH_TOKEN');
+    const next = await http()
+      .post('/auth/token/refresh')
+      .send({ refreshToken: refreshed.body.refreshToken })
+      .expect(200);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 11_000);
+      const reused = await http()
+        .post('/auth/token/refresh')
+        .send({ refreshToken: first })
+        .expect(401);
+      expect(reused.body.code).toBe('REFRESH_TOKEN_REUSED');
+    } finally {
+      vi.useRealTimers();
+    }
 
     // 탈취 의심으로 세션이 폐기돼 새 토큰도 못 쓴다
     const revoked = await http()
       .post('/auth/token/refresh')
-      .send({ refreshToken: refreshed.body.refreshToken })
+      .send({ refreshToken: next.body.refreshToken })
       .expect(401);
     expect(revoked.body.code).toBe('INVALID_REFRESH_TOKEN');
   });

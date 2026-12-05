@@ -13,6 +13,7 @@ import { AuthMailService } from './auth-mail.service.js';
 import {
   EMAIL_VERIFICATION_TTL_HOURS,
   PASSWORD_RESET_TTL_MINUTES,
+  REFRESH_REUSE_GRACE_SECONDS,
   TOKEN_PREFIX,
 } from './auth.constants.js';
 import { type AuthProviderRecord, AuthRepository } from './auth.repository.js';
@@ -211,6 +212,8 @@ export class AuthService {
 
   /**
    * 토큰 재발급 (Rotation). 이미 쓴 토큰이 다시 오면 탈취로 보고 계정의 모든 세션을 폐기한다.
+   * 단, 교체된 지 REFRESH_REUSE_GRACE_SECONDS 안이면 여러 탭의 동시 재발급 · 네트워크 재시도로 보고
+   * 폐기 없이 INVALID_REFRESH_TOKEN만 돌려준다 (클라이언트는 공유 저장소의 새 토큰을 다시 읽는다).
    */
   async refresh(rawToken: string, now = new Date()): Promise<TokenResponseDto> {
     const token = await this.authRepository.findRefreshToken(hashToken(rawToken));
@@ -218,6 +221,9 @@ export class AuthService {
 
     const { userId, revokedAt } = token.session;
     if (token.usedAt) {
+      if (this.isWithinReuseGrace(token.usedAt, now)) {
+        throw new AppException(ErrorCode.INVALID_REFRESH_TOKEN);
+      }
       await this.revokeAllForReuse(userId, now);
     }
     if (revokedAt || token.expiresAt <= now) {
@@ -239,7 +245,8 @@ export class AuthService {
       next.record,
       now,
     );
-    if (!rotated) await this.revokeAllForReuse(userId, now);
+    // 같은 토큰으로 온 동시 요청에 졌다: 방금 교체됐으므로 유예 안이다
+    if (!rotated) throw new AppException(ErrorCode.INVALID_REFRESH_TOKEN);
 
     return this.tokenService.toResponse(userId, state.role, token.sessionId, next.raw);
   }
@@ -268,6 +275,10 @@ export class AuthService {
 
     const tokens = await this.tokenService.createSession(userId, state.role, now);
     return { ...tokens, isNewUser: !state.onboarded };
+  }
+
+  private isWithinReuseGrace(usedAt: Date, now: Date): boolean {
+    return now.getTime() - usedAt.getTime() <= REFRESH_REUSE_GRACE_SECONDS * 1000;
   }
 
   private async revokeAllForReuse(userId: string, now: Date): Promise<never> {
