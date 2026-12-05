@@ -23,6 +23,7 @@ import type {
   EmailSignupResponseDto,
   PasswordResetDto,
 } from './dto/email-auth.dto.js';
+import type { OAuthNonceResponseDto } from './dto/oauth-login.dto.js';
 import type { LoginResponseDto, TokenResponseDto } from './dto/token.dto.js';
 import { LoginAttemptLimiter } from './login-attempt.limiter.js';
 import { PasswordHasher } from './password-hasher.js';
@@ -46,6 +47,11 @@ export class AuthService {
     private readonly loginAttemptLimiter: LoginAttemptLimiter,
     private readonly authMailService: AuthMailService,
   ) {}
+
+  /** ID Token 로그인용 1회용 nonce 발급 (10분) */
+  issueOAuthNonce(): Promise<OAuthNonceResponseDto> {
+    return this.oauthService.issueNonce();
+  }
 
   /** 소셜 로그인. 처음 보는 계정이면 가입시키고, 같은 이메일이 다른 수단으로 가입돼 있으면 409 */
   async loginWithOAuth(

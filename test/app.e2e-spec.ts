@@ -16,6 +16,7 @@ import { AllowWithoutOnboarding } from '../src/common/decorators/allow-without-o
 import { AuthMailService } from '../src/modules/auth/auth-mail.service.js';
 import { AuthModule } from '../src/modules/auth/auth.module.js';
 import { AuthRepository } from '../src/modules/auth/auth.repository.js';
+import { OAuthNonceStore } from '../src/infra/oauth/oauth-nonce.store.js';
 import { LoginAttemptLimiter } from '../src/modules/auth/login-attempt.limiter.js';
 import { UsersRepository } from '../src/modules/users/users.repository.js';
 import { type UserAuthState, UsersService } from '../src/modules/users/users.service.js';
@@ -77,6 +78,8 @@ describe('인증 · 에러 응답 (e2e)', () => {
       .overrideProvider(LoginAttemptLimiter)
       .useValue({})
       .overrideProvider(AuthMailService)
+      .useValue({})
+      .overrideProvider(OAuthNonceStore)
       .useValue({})
       .compile();
 

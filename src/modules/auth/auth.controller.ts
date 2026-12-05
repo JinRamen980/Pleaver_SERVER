@@ -15,7 +15,11 @@ import {
   PasswordResetRequestDto,
   VerifyEmailDto,
 } from './dto/email-auth.dto.js';
-import { OAuthCredentialsDto, OAuthProviderParamDto } from './dto/oauth-login.dto.js';
+import {
+  OAuthCredentialsDto,
+  OAuthNonceResponseDto,
+  OAuthProviderParamDto,
+} from './dto/oauth-login.dto.js';
 import { LoginResponseDto, RefreshTokenDto, TokenResponseDto } from './dto/token.dto.js';
 
 @ApiTags('인증')
@@ -23,7 +27,21 @@ import { LoginResponseDto, RefreshTokenDto, TokenResponseDto } from './dto/token
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  /** 소셜 로그인 (처음이면 가입, isNewUser: true면 가입 정보 입력으로) */
+  /**
+   * ID Token 로그인용 nonce 발급 (1회용, 10분). 수단의 로그인 요청에는 hashedNonce를 넘기고,
+   * POST /auth/oauth/{provider}에는 idToken과 nonce 원문을 보낸다.
+   * (oauth/:provider보다 먼저 선언해야 경로가 겹치지 않는다)
+   */
+  @Post('oauth/nonce')
+  @HttpCode(HttpStatus.OK)
+  issueOAuthNonce(): Promise<OAuthNonceResponseDto> {
+    return this.authService.issueOAuthNonce();
+  }
+
+  /**
+   * 소셜 로그인 (처음이면 가입, isNewUser: true면 가입 정보 입력으로).
+   * idToken으로 로그인하면 POST /auth/oauth/nonce로 받은 nonce가 필요하다
+   */
   @Post('oauth/:provider')
   @HttpCode(HttpStatus.OK)
   @ApiErrorResponse(

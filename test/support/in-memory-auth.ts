@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import { Prisma } from '../../src/generated/prisma/client.js';
+import { hashNonce } from '../../src/infra/oauth/oauth-nonce.store.js';
 import type {
   AuthProviderRecord,
   NewAuthProvider,
@@ -258,5 +260,20 @@ export class InMemoryLoginAttemptLimiter {
   reset(email: string) {
     this.failures.delete(email);
     return Promise.resolve();
+  }
+}
+
+/** 소셜 로그인 nonce (Redis 대신 메모리, 만료는 다루지 않는다) */
+export class InMemoryOAuthNonceStore {
+  private nonces = new Set<string>();
+
+  issue() {
+    const nonce = randomBytes(32).toString('base64url');
+    this.nonces.add(nonce);
+    return Promise.resolve({ nonce, hashedNonce: hashNonce(nonce), expiresIn: 600 });
+  }
+
+  consume(nonce: string) {
+    return Promise.resolve(this.nonces.delete(nonce));
   }
 }
