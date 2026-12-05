@@ -12,7 +12,10 @@ import { RolesGuard } from '../src/common/guards/roles.guard.js';
 import { requestIdMiddleware } from '../src/common/middlewares/request-id.middleware.js';
 import type { AuthUser } from '../src/common/types/auth-user.js';
 import { envSchema } from '../src/config/env.validation.js';
+import { AllowWithoutOnboarding } from '../src/common/decorators/allow-without-onboarding.decorator.js';
 import { AuthModule } from '../src/modules/auth/auth.module.js';
+import { UsersRepository } from '../src/modules/users/users.repository.js';
+import { type UserAuthState, UsersService } from '../src/modules/users/users.service.js';
 
 @Controller('test')
 class TestController {
@@ -20,6 +23,13 @@ class TestController {
   @UseGuards(JwtAuthGuard)
   me(@CurrentUser() user: AuthUser): AuthUser {
     return user;
+  }
+
+  @Get('onboarding')
+  @UseGuards(JwtAuthGuard)
+  @AllowWithoutOnboarding()
+  onboarding(): { ok: true } {
+    return { ok: true };
   }
 
   @Get('admin')
@@ -30,10 +40,21 @@ class TestController {
   }
 }
 
+const userState = (overrides: Partial<UserAuthState> = {}): UserAuthState => ({
+  id: 'usr_1',
+  role: 'DONOR',
+  onboarded: true,
+  active: true,
+  suspended: false,
+  withdrawalPending: false,
+  ...overrides,
+});
+
 /** 인증 가드 · 역할 · 에러 응답 형식 (DB·Redis 없이 실행) */
 describe('인증 · 에러 응답 (e2e)', () => {
   let app: INestApplication<App>;
   let jwt: JwtService;
+  const usersService = { getAuthState: vi.fn() };
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -42,7 +63,12 @@ describe('인증 · 에러 응답 (e2e)', () => {
         AuthModule,
       ],
       controllers: [TestController],
-    }).compile();
+    })
+      .overrideProvider(UsersService)
+      .useValue(usersService)
+      .overrideProvider(UsersRepository)
+      .useValue({})
+      .compile();
 
     app = moduleRef.createNestApplication();
     app.use(requestIdMiddleware);
@@ -53,6 +79,10 @@ describe('인증 · 에러 응답 (e2e)', () => {
 
   afterAll(async () => {
     await app.close();
+  });
+
+  beforeEach(() => {
+    usersService.getAuthState.mockResolvedValue(userState());
   });
 
   it('토큰이 없으면 401 UNAUTHORIZED', async () => {
@@ -77,6 +107,51 @@ describe('인증 · 에러 응답 (e2e)', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(res.body).toEqual({ id: 'usr_1', role: 'DONOR' });
+  });
+
+  it('역할은 토큰이 아니라 DB의 현재 값을 쓴다', async () => {
+    usersService.getAuthState.mockResolvedValue(userState({ role: 'ADMIN' }));
+    const token = await jwt.signAsync({ sub: 'usr_1', role: 'DONOR' });
+    await request(app.getHttpServer())
+      .get('/test/admin')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+  });
+
+  it('탈퇴(요청)한 사용자면 401 UNAUTHORIZED', async () => {
+    usersService.getAuthState.mockResolvedValue(
+      userState({ active: false, withdrawalPending: true }),
+    );
+    const token = await jwt.signAsync({ sub: 'usr_1', role: 'DONOR' });
+    const res = await request(app.getHttpServer())
+      .get('/test/me')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(401);
+    expect(res.body.code).toBe('UNAUTHORIZED');
+  });
+
+  it('정지된 사용자면 403 ACCOUNT_SUSPENDED', async () => {
+    usersService.getAuthState.mockResolvedValue(userState({ suspended: true }));
+    const token = await jwt.signAsync({ sub: 'usr_1', role: 'DONOR' });
+    const res = await request(app.getHttpServer())
+      .get('/test/me')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(403);
+    expect(res.body.code).toBe('ACCOUNT_SUSPENDED');
+  });
+
+  it('가입 정보 입력 전이면 403 ONBOARDING_REQUIRED, 허용한 API는 통과', async () => {
+    usersService.getAuthState.mockResolvedValue(userState({ onboarded: false }));
+    const token = await jwt.signAsync({ sub: 'usr_1', role: 'DONOR' });
+    const res = await request(app.getHttpServer())
+      .get('/test/me')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(403);
+    expect(res.body.code).toBe('ONBOARDING_REQUIRED');
+    await request(app.getHttpServer())
+      .get('/test/onboarding')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
   });
 
   it('역할이 맞지 않으면 403 FORBIDDEN', async () => {
