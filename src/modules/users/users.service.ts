@@ -278,6 +278,12 @@ export class UsersService {
     return verification?.identityVerificationId === identityVerificationId;
   }
 
+  /** 안내 메일을 보낼 이메일 (로그인 수단의 이메일, 인증된 것 우선). 없으면 null */
+  async findContactEmail(userId: string): Promise<string | null> {
+    const [email] = await this.usersRepository.findProviderEmails(userId);
+    return email ?? null;
+  }
+
   private validateNickname(rawNickname: string): string {
     const nickname = normalizeNickname(rawNickname);
     if (checkNicknameRule(nickname)) throw new AppException(ErrorCode.INVALID_NICKNAME);

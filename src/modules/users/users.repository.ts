@@ -205,4 +205,16 @@ export class UsersRepository {
       data: { identityVerificationId, identityVerifiedAt: verifiedAt },
     });
   }
+
+  /** 로그인 수단에 있는 이메일 (인증된 것 먼저) */
+  async findProviderEmails(userId: string): Promise<string[]> {
+    const providers = await this.prisma.authProvider.findMany({
+      where: { userId, email: { not: null } },
+      select: { email: true, emailVerifiedAt: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    return providers
+      .sort((a, b) => Number(b.emailVerifiedAt !== null) - Number(a.emailVerifiedAt !== null))
+      .flatMap((provider) => (provider.email ? [provider.email] : []));
+  }
 }
