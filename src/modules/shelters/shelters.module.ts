@@ -4,6 +4,8 @@ import { NotificationsModule } from '../notifications/notifications.module.js';
 import { UsersModule } from '../users/users.module.js';
 import { AdminShelterApplicationsController } from './admin-shelter-applications.controller.js';
 import { ShelterApplicationsController } from './shelter-applications.controller.js';
+import { ShelterChannelsService } from './shelter-channels.service.js';
+import { SheltersController } from './shelters.controller.js';
 import { ShelterApplicationsRepository } from './shelter-applications.repository.js';
 import { ShelterApplicationsService } from './shelter-applications.service.js';
 import { ShelterNotifier } from './shelter-notifier.js';
@@ -15,10 +17,15 @@ import { SheltersService } from './shelters.service.js';
  */
 @Module({
   imports: [MediaModule, UsersModule, NotificationsModule],
-  controllers: [ShelterApplicationsController, AdminShelterApplicationsController],
+  controllers: [
+    SheltersController,
+    ShelterApplicationsController,
+    AdminShelterApplicationsController,
+  ],
   providers: [
     SheltersService,
     SheltersRepository,
+    ShelterChannelsService,
     ShelterApplicationsService,
     ShelterApplicationsRepository,
     ShelterNotifier,
