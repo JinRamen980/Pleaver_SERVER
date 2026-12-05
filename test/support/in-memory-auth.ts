@@ -203,6 +203,7 @@ export const createUsersRepositoryFake = (store: InMemoryStore) => ({
   },
   requestWithdrawal: (id: string, requestedAt: Date) => {
     store.users.get(id)!.withdrawalRequestedAt = requestedAt;
+    revokeAll(store, id, requestedAt);
     return Promise.resolve();
   },
   cancelWithdrawal: (id: string) => {

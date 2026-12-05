@@ -429,6 +429,10 @@ describe('인증 · 회원 (e2e)', () => {
   });
 
   it('탈퇴하면 토큰을 쓸 수 없고, 유예 중 다시 로그인하면 취소된다', async () => {
+    const otherDevice = await http()
+      .post('/auth/oauth/apple')
+      .send({ idToken: 'apple:a-1:' })
+      .expect(200);
     const login = await http()
       .post('/auth/oauth/apple')
       .send({ idToken: 'apple:a-1:' })
@@ -459,5 +463,15 @@ describe('인증 · 회원 (e2e)', () => {
       .get('/users/me')
       .set('Authorization', `Bearer ${again.body.accessToken}`)
       .expect(200);
+
+    // 탈퇴 때 모든 세션을 폐기했으므로 탈퇴를 취소해도 다른 기기의 이전 토큰은 살아나지 않는다
+    await http()
+      .post('/auth/token/refresh')
+      .send({ refreshToken: otherDevice.body.refreshToken })
+      .expect(401);
+    await http()
+      .get('/users/me')
+      .set('Authorization', `Bearer ${otherDevice.body.accessToken}`)
+      .expect(401);
   });
 });

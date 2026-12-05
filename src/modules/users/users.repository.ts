@@ -125,20 +125,29 @@ export class UsersRepository {
     });
   }
 
+  /** 탈퇴 요청: 탈퇴 예약을 기록하고 계정의 모든 세션을 폐기한다 */
   async requestWithdrawal(
     id: string,
     requestedAt: Date,
     scheduledAt: Date,
     reason: string | null,
   ): Promise<void> {
-    await this.prisma.user.update({
-      where: { id },
-      data: {
-        withdrawalRequestedAt: requestedAt,
-        withdrawalScheduledAt: scheduledAt,
-        withdrawalReason: reason,
-      },
-    });
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id },
+        data: {
+          withdrawalRequestedAt: requestedAt,
+          withdrawalScheduledAt: scheduledAt,
+          withdrawalReason: reason,
+        },
+      }),
+      // 모든 기기에서 로그아웃: 유예 중 다시 로그인해 탈퇴를 취소해도 이전 Refresh Token은 살아나지 않는다.
+      // 탈퇴 기록과 원자적으로 처리하려고 auth 모듈 서비스 대신 같은 트랜잭션에서 폐기한다
+      this.prisma.authSession.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: requestedAt },
+      }),
+    ]);
   }
 
   async cancelWithdrawal(id: string): Promise<void> {
