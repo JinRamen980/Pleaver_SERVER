@@ -161,7 +161,14 @@ export const createAuthRepositoryFake = (store: InMemoryStore) => ({
 });
 
 export const createUsersRepositoryFake = (store: InMemoryStore) => ({
-  findAuthState: (id: string) => Promise.resolve(store.users.get(id) ?? null),
+  findAuthState: (id: string, sessionId?: string) => {
+    const user = store.users.get(id);
+    if (!user) return Promise.resolve(null);
+    if (!sessionId) return Promise.resolve(user);
+    const session = store.sessions.get(sessionId);
+    const active = session && session.userId === id && !session.revokedAt;
+    return Promise.resolve({ ...user, authSessions: active ? [{ id: sessionId }] : [] });
+  },
   findProfile: (id: string) => {
     const user = store.users.get(id);
     if (!user || user.deletedAt) return Promise.resolve(null);

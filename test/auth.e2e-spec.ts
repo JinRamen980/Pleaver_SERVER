@@ -284,7 +284,7 @@ describe('인증 · 회원 (e2e)', () => {
     expect(revoked.body.code).toBe('INVALID_REFRESH_TOKEN');
   });
 
-  it('로그아웃하면 Refresh Token을 더 쓸 수 없다', async () => {
+  it('로그아웃하면 Refresh Token과 그 세션의 Access Token을 더 쓸 수 없다', async () => {
     const login = await http()
       .post('/auth/email/login')
       .send({ email: 'fan@example.com', password: 'P@ssw0rd!' })
@@ -294,6 +294,11 @@ describe('인증 · 회원 (e2e)', () => {
       .set('Authorization', `Bearer ${login.body.accessToken}`)
       .send({ refreshToken: login.body.refreshToken })
       .expect(204);
+    // Access Token이 만료되기 전이어도 폐기된 세션이면 401
+    await http()
+      .get('/users/me')
+      .set('Authorization', `Bearer ${login.body.accessToken}`)
+      .expect(401);
     await http()
       .post('/auth/token/refresh')
       .send({ refreshToken: login.body.refreshToken })

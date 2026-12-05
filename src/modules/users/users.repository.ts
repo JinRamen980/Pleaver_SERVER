@@ -34,7 +34,10 @@ const SUMMARY_SELECT = {
   profileImage: { select: { storageKey: true } },
 } satisfies Prisma.UserSelect;
 
-export type UserAuthStateRecord = Prisma.UserGetPayload<{ select: typeof AUTH_STATE_SELECT }>;
+export type UserAuthStateRecord = Prisma.UserGetPayload<{ select: typeof AUTH_STATE_SELECT }> & {
+  /** sessionId를 넘겼을 때만: 폐기되지 않은 그 세션 (없으면 빈 배열) */
+  authSessions?: { id: string }[];
+};
 export type UserProfileRecord = Prisma.UserGetPayload<{ select: typeof PROFILE_SELECT }>;
 export type UserSummaryRecord = Prisma.UserGetPayload<{ select: typeof SUMMARY_SELECT }>;
 
@@ -59,8 +62,18 @@ export interface ProfileUpdateData {
 export class UsersRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  findAuthState(id: string): Promise<UserAuthStateRecord | null> {
-    return this.prisma.user.findUnique({ where: { id }, select: AUTH_STATE_SELECT });
+  /** 사용자 상태. sessionId를 넘기면 그 세션이 살아 있는지도 같은 쿼리로 가져온다 */
+  findAuthState(id: string, sessionId?: string): Promise<UserAuthStateRecord | null> {
+    if (!sessionId) {
+      return this.prisma.user.findUnique({ where: { id }, select: AUTH_STATE_SELECT });
+    }
+    return this.prisma.user.findUnique({
+      where: { id },
+      select: {
+        ...AUTH_STATE_SELECT,
+        authSessions: { where: { id: sessionId, revokedAt: null }, select: { id: true } },
+      },
+    });
   }
 
   findProfile(id: string): Promise<UserProfileRecord | null> {
