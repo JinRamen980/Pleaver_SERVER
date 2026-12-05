@@ -17,6 +17,7 @@ import { AuthMailService } from '../src/modules/auth/auth-mail.service.js';
 import { AuthModule } from '../src/modules/auth/auth.module.js';
 import { AuthRepository } from '../src/modules/auth/auth.repository.js';
 import { LoginAttemptLimiter } from '../src/modules/auth/login-attempt.limiter.js';
+import { MediaRepository } from '../src/modules/media/media.repository.js';
 import { UsersRepository } from '../src/modules/users/users.repository.js';
 import { type UserAuthState, UsersService } from '../src/modules/users/users.service.js';
 
@@ -72,6 +73,8 @@ describe('인증 · 에러 응답 (e2e)', () => {
       .overrideProvider(UsersRepository)
       .useValue({})
       .overrideProvider(AuthRepository)
+      .useValue({})
+      .overrideProvider(MediaRepository)
       .useValue({})
       .overrideProvider(LoginAttemptLimiter)
       .useValue({})

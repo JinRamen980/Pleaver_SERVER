@@ -1,11 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { AppException } from '../../common/exceptions/app.exception.js';
 import { ErrorCode } from '../../common/exceptions/error-code.js';
 import type { Role } from '../../common/types/auth-user.js';
 import { getAge } from '../../common/utils/age.js';
 import { isUniqueViolation } from '../../common/utils/prisma-error.js';
-import type { Env } from '../../config/env.validation.js';
+import { MediaService } from '../media/media.service.js';
 import type { CompleteOnboardingDto } from './dto/complete-onboarding.dto.js';
 import type { NicknameAvailabilityResponseDto } from './dto/nickname-availability.dto.js';
 import { OnboardingResponseDto } from './dto/onboarding-response.dto.js';
@@ -52,7 +51,7 @@ export interface UserSummary {
 export class UsersService {
   constructor(
     private readonly usersRepository: UsersRepository,
-    private readonly config: ConfigService<Env, true>,
+    private readonly mediaService: MediaService,
   ) {}
 
   /** 인증 가드·로그인에서 쓰는 사용자 상태. 없는 사용자면 null */
@@ -79,7 +78,7 @@ export class UsersService {
   async getMe(userId: string): Promise<UserMeResponseDto> {
     const user = await this.usersRepository.findProfile(userId);
     if (!user) throw new AppException(ErrorCode.USER_NOT_FOUND);
-    return UserMeResponseDto.from(user, this.toMediaUrl(user.profileImage?.storageKey));
+    return UserMeResponseDto.from(user, this.mediaService.urlFor(user.profileImage));
   }
 
   async completeOnboarding(
@@ -159,13 +158,17 @@ export class UsersService {
 
     if (dto.profileImageMediaId !== undefined) {
       if (dto.profileImageMediaId !== null) {
-        const media = await this.usersRepository.findOwnedImage(dto.profileImageMediaId, userId);
-        if (!media) throw new AppException(ErrorCode.MEDIA_NOT_FOUND);
+        await this.mediaService.getOwnedMedia(userId, [dto.profileImageMediaId], {
+          purpose: 'PROFILE',
+          type: 'IMAGE',
+        });
       }
       data.profileImageId = dto.profileImageMediaId;
     }
 
     if (Object.keys(data).length) {
+      // 참조를 저장하기 전에 연결해 둔다 (미사용 파일 정리에 지워지지 않게)
+      if (data.profileImageId) await this.mediaService.attach([data.profileImageId], now);
       try {
         await this.usersRepository.updateProfile(userId, data);
       } catch (error) {
@@ -230,14 +233,7 @@ export class UsersService {
     return {
       id: user.id,
       nickname: user.nickname,
-      profileImageUrl: this.toMediaUrl(user.profileImage?.storageKey),
+      profileImageUrl: this.mediaService.urlFor(user.profileImage),
     };
-  }
-
-  /** 스토리지 객체 키 → CDN URL. media 모듈이 생기면 그쪽 URL 생성기로 옮긴다 */
-  private toMediaUrl(storageKey: string | undefined): string | null {
-    const domain = this.config.get('AWS_CLOUDFRONT_DOMAIN', { infer: true });
-    if (!storageKey || !domain) return null;
-    return `https://${domain.replace(/^https?:\/\//, '').replace(/\/$/, '')}/${storageKey}`;
   }
 }

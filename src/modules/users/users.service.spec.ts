@@ -1,7 +1,8 @@
-import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { AppException } from '../../common/exceptions/app.exception.js';
+import { ErrorCode } from '../../common/exceptions/error-code.js';
 import { Prisma } from '../../generated/prisma/client.js';
+import { MediaService } from '../media/media.service.js';
 import { UsersRepository } from './users.repository.js';
 import { UsersService } from './users.service.js';
 
@@ -54,20 +55,23 @@ describe('UsersService', () => {
     findIdByNickname: vi.fn(),
     findForNicknameChange: vi.fn(),
     completeOnboarding: vi.fn(),
-    findOwnedImage: vi.fn(),
     updateProfile: vi.fn(),
     requestWithdrawal: vi.fn(),
     cancelWithdrawal: vi.fn(),
     hasUnsettledRevenue: vi.fn(),
   };
+  const media = { getOwnedMedia: vi.fn(), attach: vi.fn(), urlFor: vi.fn() };
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    media.urlFor.mockImplementation((file: { storageKey: string } | null) =>
+      file ? `https://cdn.example.com/${file.storageKey}` : null,
+    );
     const moduleRef = await Test.createTestingModule({
       providers: [
         UsersService,
         { provide: UsersRepository, useValue: repo },
-        { provide: ConfigService, useValue: { get: () => 'cdn.example.com' } },
+        { provide: MediaService, useValue: media },
       ],
     }).compile();
     service = moduleRef.get(UsersService);
@@ -225,18 +229,42 @@ describe('UsersService', () => {
       await expectError(service.updateMe('usr_1', { bio: 'a'.repeat(51) }, NOW), 'BIO_TOO_LONG');
     });
 
-    it('내 이미지가 아니면 MEDIA_NOT_FOUND', async () => {
-      repo.findOwnedImage.mockResolvedValue(null);
+    it('내 프로필 이미지가 아니면 MEDIA_NOT_FOUND', async () => {
+      media.getOwnedMedia.mockRejectedValue(new AppException(ErrorCode.MEDIA_NOT_FOUND));
       await expectError(
         service.updateMe('usr_1', { profileImageMediaId: 'med_1' }, NOW),
         'MEDIA_NOT_FOUND',
       );
+      expect(media.getOwnedMedia).toHaveBeenCalledWith('usr_1', ['med_1'], {
+        purpose: 'PROFILE',
+        type: 'IMAGE',
+      });
+      expect(repo.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('프로필 이미지를 바꾸면 파일을 연결한 뒤 저장한다', async () => {
+      media.getOwnedMedia.mockResolvedValue([{ id: 'med_1' }]);
+      repo.findProfile.mockResolvedValue(profile());
+      await service.updateMe('usr_1', { profileImageMediaId: 'med_1' }, NOW);
+      expect(media.attach).toHaveBeenCalledWith(['med_1'], NOW);
+      expect(repo.updateProfile).toHaveBeenCalledWith('usr_1', { profileImageId: 'med_1' });
+      expect(media.attach.mock.invocationCallOrder[0]).toBeLessThan(
+        repo.updateProfile.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('프로필 이미지를 지우면(null) 파일 확인 없이 비운다', async () => {
+      repo.findProfile.mockResolvedValue(profile());
+      await service.updateMe('usr_1', { profileImageMediaId: null }, NOW);
+      expect(media.getOwnedMedia).not.toHaveBeenCalled();
+      expect(media.attach).not.toHaveBeenCalled();
+      expect(repo.updateProfile).toHaveBeenCalledWith('usr_1', { profileImageId: null });
     });
 
     it('응답은 CDN URL과 인증된 로그인 수단을 담는다', async () => {
       repo.findProfile.mockResolvedValue(
         profile({
-          profileImage: { storageKey: 'profile/a.jpg' },
+          profileImage: { purpose: 'PROFILE', storageKey: 'profile/a.jpg' },
           authProviders: [
             { provider: 'KAKAO', email: 'fan@kakao.com', emailVerifiedAt: null },
             { provider: 'EMAIL', email: 'fan@example.com', emailVerifiedAt: null },

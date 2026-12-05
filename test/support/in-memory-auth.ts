@@ -191,7 +191,6 @@ export const createUsersRepositoryFake = (store: InMemoryStore) => ({
     Object.assign(user, { nickname: data.nickname, onboardedAt: data.onboardedAt });
     return Promise.resolve(true);
   },
-  findOwnedImage: () => Promise.resolve(null),
   updateProfile: (id: string, data: ProfileUpdateData) => {
     Object.assign(store.users.get(id)!, data);
     return Promise.resolve();

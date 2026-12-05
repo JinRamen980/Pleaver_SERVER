@@ -20,7 +20,7 @@ const PROFILE_SELECT = {
   language: true,
   role: true,
   onboardedAt: true,
-  profileImage: { select: { storageKey: true } },
+  profileImage: { select: { purpose: true, storageKey: true } },
   shelter: { select: { id: true } },
   authProviders: {
     select: { provider: true, email: true, emailVerifiedAt: true },
@@ -31,7 +31,7 @@ const PROFILE_SELECT = {
 const SUMMARY_SELECT = {
   id: true,
   nickname: true,
-  profileImage: { select: { storageKey: true } },
+  profileImage: { select: { purpose: true, storageKey: true } },
 } satisfies Prisma.UserSelect;
 
 export type UserAuthStateRecord = Prisma.UserGetPayload<{ select: typeof AUTH_STATE_SELECT }>;
@@ -91,25 +91,8 @@ export class UsersRepository {
     return count > 0;
   }
 
-  /** 본인 소유의 사용 가능한 이미지 파일 */
-  findOwnedImage(mediaId: string, ownerUserId: string): Promise<{ id: string } | null> {
-    return this.prisma.media.findFirst({
-      where: { id: mediaId, ownerUserId, type: 'IMAGE', status: { not: 'DELETED' } },
-      select: { id: true },
-    });
-  }
-
-  /** 프로필 수정. 새 프로필 이미지는 같은 트랜잭션에서 ATTACHED로 바꾼다 */
   async updateProfile(id: string, data: ProfileUpdateData): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id }, data });
-      if (data.profileImageId) {
-        await tx.media.update({
-          where: { id: data.profileImageId },
-          data: { status: 'ATTACHED', attachedAt: new Date() },
-        });
-      }
-    });
+    await this.prisma.user.update({ where: { id }, data });
   }
 
   async requestWithdrawal(
