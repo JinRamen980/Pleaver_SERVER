@@ -1,0 +1,53 @@
+name: PR 규칙 검사
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled, assigned, unassigned]
+
+jobs:
+  pr-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 제목·라벨·담당자·이슈 연결 검사
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          LABELS: ${{ toJson(github.event.pull_request.labels) }}
+          ASSIGNEES: ${{ toJson(github.event.pull_request.assignees) }}
+        run: |
+          fail=0
+          if ! echo "$TITLE" | grep -Eq '^\[(feat|fix|refactor|test|docs|chore|db|hotfix)\] .+'; then
+            echo "::error::PR 제목은 '[타입] 내용' 형식이어야 합니다. 예: [feat] 로그인 기능 구현 (현재: $TITLE)"
+            fail=1
+          fi
+          if [ "$(echo "$LABELS" | jq 'length')" -eq 0 ]; then
+            echo "::error::라벨을 1개 이상 붙여주세요."
+            fail=1
+          fi
+          if [ "$(echo "$ASSIGNEES" | jq 'length')" -eq 0 ]; then
+            echo "::error::담당자(Assignee)를 지정해주세요."
+            fail=1
+          fi
+          if ! echo "$BODY" | grep -Eiq '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+'; then
+            echo "::error::'연관된 이슈'에 'closes #이슈번호' 형식으로 이슈를 연결해주세요."
+            fail=1
+          fi
+          exit $fail
+
+  commits:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 커밋 메시지 형식 검사
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad=$(git log --format=%s "$BASE..$HEAD" | grep -Ev '^(feat|fix|refactor|test|docs|chore|db): .+|^(Merge|Revert) ' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::'타입: 내용' 형식이 아닌 커밋이 있습니다:"
+            echo "$bad"
+            exit 1
+          fi
