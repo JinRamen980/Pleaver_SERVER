@@ -104,10 +104,37 @@ jobs:
           trap 'kill "$app_pid" 2>/dev/null || true' EXIT
           node scripts/check-swagger-docs.mjs http://localhost:3000 || { cat app.log; exit 1; }
 
-  docker:
+  notify:
     runs-on: ubuntu-latest
-    needs: check
+    needs: [check]
+    # 취소된 실행(concurrency)은 알리지 않는다
+    if: always() && !cancelled()
+    permissions:
+      actions: read # job · step 결과 조회
+      contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Docker build
-        run: docker build -t pleaver-server:ci .
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Discord 알림
+        run: bash .github/scripts/notify-discord.sh
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_CI_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}

@@ -30,6 +30,10 @@ export const envSchema = z.object({
 
   SENTRY_DSN: z.string().optional(),
 
+  // Discord 웹훅 (비우면 비활성)
+  DISCORD_ERROR_WEBHOOK_URL: z.url().or(z.literal('')).optional(),
+  DISCORD_EVENT_WEBHOOK_URL: z.url().or(z.literal('')).optional(),
+
   AWS_REGION: z.string().default('ap-northeast-2'),
   AWS_S3_BUCKET: z.string().optional(),
   AWS_CLOUDFRONT_DOMAIN: z.string().optional(),
