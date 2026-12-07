@@ -94,5 +94,14 @@ jq -n \
       footer: {text: $footer},
       timestamp: $time
     }]
-  }' |
-  curl -fsS -X POST -H "Content-Type: application/json" --data @- "$WEBHOOK_URL"
+  }' >/tmp/discord-payload.json
+
+# 실패 시 Discord가 돌려준 에러 본문을 남긴다 (curl -f는 본문을 버린다)
+STATUS="$(curl -sS -o /tmp/discord-response.txt -w '%{http_code}' \
+  -X POST -H "Content-Type: application/json" \
+  --data @/tmp/discord-payload.json "$WEBHOOK_URL")"
+
+if [ "${STATUS:0:1}" != "2" ]; then
+  echo "::error::Discord 웹훅 전송 실패 (HTTP $STATUS): $(cat /tmp/discord-response.txt)"
+  exit 1
+fi
