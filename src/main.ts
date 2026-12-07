@@ -11,6 +11,7 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor.js';
 import { requestIdMiddleware } from './common/middlewares/request-id.middleware.js';
 import type { Env } from './config/env.validation.js';
+import { DiscordService } from './infra/discord/discord.service.js';
 import { RedisIoAdapter } from './infra/websocket/redis-io.adapter.js';
 
 async function bootstrap(): Promise<void> {
@@ -43,7 +44,7 @@ async function bootstrap(): Promise<void> {
     }),
   );
   app.useGlobalInterceptors(new LoggingInterceptor());
-  app.useGlobalFilters(new AllExceptionsFilter());
+  app.useGlobalFilters(new AllExceptionsFilter(app.get(DiscordService)));
 
   const ioAdapter = new RedisIoAdapter(app, corsOrigins);
   await ioAdapter.connectToRedis(config.get('REDIS_URL', { infer: true }));

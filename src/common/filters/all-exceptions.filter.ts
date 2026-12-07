@@ -9,6 +9,7 @@ import {
 import * as Sentry from '@sentry/nestjs';
 import type { Request, Response } from 'express';
 import { AppException, type ErrorResponseBody } from '../exceptions/app.exception.js';
+import type { DiscordService } from '../../infra/discord/discord.service.js';
 import { ErrorCode, type ErrorDefinition } from '../exceptions/error-code.js';
 
 const STATUS_TO_ERROR: Partial<Record<number, ErrorDefinition>> = {
@@ -22,11 +23,13 @@ const STATUS_TO_ERROR: Partial<Record<number, ErrorDefinition>> = {
 
 /**
  * 모든 HTTP 에러를 `{ code, message }` 형식으로 변환한다.
- * 예상 못 한 에러는 500 + Sentry 전송, 스택·SQL 같은 내부 정보는 응답에 넣지 않는다.
+ * 예상 못 한 에러는 500 + Sentry · Discord 전송, 스택·SQL 같은 내부 정보는 응답에 넣지 않는다.
  */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
+
+  constructor(private readonly discord?: DiscordService) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
@@ -41,6 +44,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
         error: exception instanceof Error ? exception.stack : String(exception),
       });
       Sentry.captureException(exception);
+      this.discord?.notifyServerError({
+        method: request.method,
+        path: request.path, // 쿼리스트링 제외 (토큰 등 노출 방지)
+        status,
+        requestId: request.requestId,
+        error: exception,
+      });
     }
 
     response.status(status).json(body);
