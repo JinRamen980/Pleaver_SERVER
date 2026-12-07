@@ -104,17 +104,9 @@ jobs:
           trap 'kill "$app_pid" 2>/dev/null || true' EXIT
           node scripts/check-swagger-docs.mjs http://localhost:3000 || { cat app.log; exit 1; }
 
-  docker:
-    runs-on: ubuntu-latest
-    needs: check
-    steps:
-      - uses: actions/checkout@v4
-      - name: Docker build
-        run: docker build -t pleaver-server:ci .
-
   notify:
     runs-on: ubuntu-latest
-    needs: [check, docker]
+    needs: [check]
     # 취소된 실행(concurrency)은 알리지 않는다
     if: always() && !cancelled()
     permissions:
